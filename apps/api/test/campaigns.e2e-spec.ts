@@ -8,8 +8,10 @@ import { APP_CONFIG } from '../src/config/app-config.js';
 import { KeitaroClient } from '../src/keitaro/keitaro.client.js';
 import type {
   KeitaroCampaign,
+  KeitaroCampaignUpdate,
   KeitaroOffer,
   KeitaroStream,
+  KeitaroStreamUpdate,
   KeitaroTrafficSource,
 } from '../src/keitaro/keitaro.types.js';
 
@@ -83,6 +85,11 @@ class FakeKeitaroClient {
 
   sources: KeitaroTrafficSource[] = [{ id: 836, name: 'FORTESTS', state: 'active' }];
 
+  updates: { campaigns: { id: number; body: KeitaroCampaignUpdate }[]; streams: { id: number; body: KeitaroStreamUpdate }[] } = {
+    campaigns: [],
+    streams: [],
+  };
+
   async listCampaigns(): Promise<KeitaroCampaign[]> {
     return this.removed ? [] : [this.campaign];
   }
@@ -101,6 +108,31 @@ class FakeKeitaroClient {
 
   async listTrafficSources(): Promise<KeitaroTrafficSource[]> {
     return this.sources;
+  }
+
+  async updateCampaign(id: number, body: KeitaroCampaignUpdate): Promise<KeitaroCampaign> {
+    this.updates.campaigns.push({ id, body });
+    this.campaign = { ...this.campaign, ...body, updated_at: '2026-12-01 15:00:00' };
+    return this.campaign;
+  }
+
+  async updateStream(id: number, body: KeitaroStreamUpdate): Promise<KeitaroStream> {
+    this.updates.streams.push({ id, body });
+    const stream = this.streams.find((item) => item.id === id);
+    if (!stream) throw new Error(`fake stream ${id} is missing`);
+    if (body.name !== undefined) stream.name = body.name;
+    if (body.state !== undefined) stream.state = body.state;
+    if (body.position !== undefined) stream.position = body.position;
+    if (body.offers !== undefined) {
+      stream.offers = body.offers.map((offer, index) => ({
+        id: 9000 + index,
+        stream_id: id,
+        offer_id: offer.offer_id,
+        share: offer.share,
+        state: offer.state,
+      }));
+    }
+    return stream;
   }
 }
 
@@ -236,6 +268,137 @@ describe('Campaigns (e2e)', () => {
     const again = await request(app.getHttpServer()).post('/api/fetch').expect(201);
     expect(again.body.results).toEqual([]);
     await request(app.getHttpServer()).get('/api/campaigns/936/remote').expect(404);
+  });
+
+  it('stores drafts, exposes them and pushes them to Keitaro', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+
+    const renamed = await request(app.getHttpServer())
+      .patch('/api/campaigns/936')
+      .send({ name: 'Kentaro edit' })
+      .expect(200);
+    expect(renamed.body.campaign.name).toBe('Kentaro edit');
+    expect(renamed.body.changes).toEqual([
+      { entityType: 'campaign', entityKey: '936', field: 'name', value: 'Kentaro edit', updatedAt: expect.any(String) },
+    ]);
+
+    const streamRenamed = await request(app.getHttpServer())
+      .patch('/api/campaigns/936/streams/1707')
+      .send({ name: 'Офферы DE' })
+      .expect(200);
+    expect(streamRenamed.body.streams[0].name).toBe('Офферы DE');
+    expect(streamRenamed.body.changes).toHaveLength(2);
+
+    const shareChanged = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 70 })
+      .expect(200);
+    expect(shareChanged.body.streams[0].offers.map((offer: { share: number }) => offer.share)).toEqual([
+      70, 50,
+    ]);
+
+    const removed = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(200);
+    expect(removed.body.streams[0].offers[1].share).toBe(0);
+
+    const pushed = await request(app.getHttpServer())
+      .post('/api/campaigns/936/push')
+      .expect(201);
+    expect(pushed.body).toEqual({ pushed: true, changes: 4 });
+    expect(fake.updates.campaigns).toEqual([{ id: 936, body: { name: 'Kentaro edit' } }]);
+    expect(fake.updates.streams).toEqual([
+      {
+        id: 1707,
+        body: {
+          name: 'Офферы DE',
+          offers: [
+            { offer_id: 18002, share: 70, state: 'active' },
+            { offer_id: 18004, share: 0, state: 'active' },
+          ],
+        },
+      },
+    ]);
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(detail.body.campaign.name).toBe('Kentaro edit');
+    expect(detail.body.changes).toEqual([]);
+    expect(
+      detail.body.streams[0].offers.map((offer: { offerId: number; share: number }) => [
+        offer.offerId,
+        offer.share,
+      ]),
+    ).toEqual([
+      [18002, 70],
+      [18004, 0],
+    ]);
+
+    await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(400);
+  });
+
+  it('refuses to push when Keitaro changed after the fetch', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .patch('/api/campaigns/936')
+      .send({ name: 'Kentaro edit' })
+      .expect(200);
+
+    fake.campaign = { ...fake.campaign, name: 'changed elsewhere' };
+    const conflict = await request(app.getHttpServer())
+      .post('/api/campaigns/936/push')
+      .expect(409);
+    expect(conflict.body.code).toBe('remote_changed');
+    expect(fake.updates.campaigns).toEqual([]);
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(detail.body.changes).toHaveLength(1);
+  });
+
+  it('reverts a single field and discards the whole draft', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .patch('/api/campaigns/936')
+      .send({ name: 'Kentaro edit', notes: 'hello' })
+      .expect(200);
+
+    const reverted = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/draft/field')
+      .query({ entityType: 'campaign', entityKey: '936', field: 'name' })
+      .expect(200);
+    expect(reverted.body.campaign.name).toBe('еуые');
+    expect(reverted.body.changes).toHaveLength(1);
+
+    const discarded = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/draft')
+      .expect(200);
+    expect(discarded.body.changes).toEqual([]);
+    expect(discarded.body.campaign.notes).toBe('');
+  });
+
+  it('validates draft values', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+
+    const badAlias = await request(app.getHttpServer())
+      .patch('/api/campaigns/936')
+      .send({ alias: 'bad alias' })
+      .expect(422);
+    expect(badAlias.body).toMatchObject({ code: 'invalid_field' });
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 101 })
+      .expect(422);
+
+    const unknownOffer = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/999999')
+      .send({ share: 10 })
+      .expect(422);
+    expect(unknownOffer.body.code).toBe('unknown_offer');
+
+    await request(app.getHttpServer())
+      .patch('/api/campaigns/936/streams/9999')
+      .send({ name: 'x' })
+      .expect(404);
   });
 
   it('rejects malformed and unknown campaign ids', async () => {

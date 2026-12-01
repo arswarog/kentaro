@@ -3,12 +3,13 @@ import { ApiError } from '../common/api-error.js';
 import type {
   CampaignDetailDto,
   CampaignSummaryDto,
-  OfferLineDto,
+  OfferCatalogItemDto,
   RemoteCampaignDto,
   StreamDto,
 } from './campaign.dto.js';
 import type { CampaignTree } from './campaign-tree.js';
 import { type OfferCatalogRow, CampaignsStore } from './campaigns.store.js';
+import { applyChanges } from './draft.js';
 
 @Injectable()
 export class CampaignsQuery {
@@ -29,12 +30,70 @@ export class CampaignsQuery {
     }
 
     const snapshot = await this.store.getSnapshot(campaignId);
-    return {
-      campaign,
-      streams: await this.store.loadStreams(campaignId),
+    const changes = await this.store.listChanges(campaignId);
+    const base = campaign.removedAt === null ? await this.store.loadTree(campaignId) : null;
+
+    const common = {
       sameAsRemote: snapshot === null,
       remoteFetchedAt: snapshot?.fetchedAt ?? null,
     };
+
+    if (!base) {
+      return {
+        campaign,
+        streams: await this.store.loadStreams(campaignId),
+        changes: [],
+        ...common,
+      };
+    }
+
+    const merged = applyChanges(base, changes);
+    const catalog = await this.store.loadOfferCatalog([
+      ...new Set(merged.streams.flatMap((stream) => stream.offers.map((offer) => offer.offerId))),
+    ]);
+
+    const streams: StreamDto[] = merged.streams.map((stream) => ({
+      id: stream.id,
+      position: stream.position,
+      name: stream.name,
+      state: stream.state,
+      type: stream.type,
+      schema: stream.schema,
+      actionType: stream.actionType,
+      actionPayload: stream.actionPayload,
+      weight: stream.weight,
+      offers: stream.offers.map((offer) => {
+        const row: OfferCatalogRow | undefined = catalog.get(offer.offerId);
+        return {
+          offerId: offer.offerId,
+          share: offer.share,
+          state: offer.state,
+          name: row?.name ?? null,
+          payoutValue: row?.payoutValue ?? null,
+          payoutCurrency: row?.payoutCurrency ?? null,
+          country: row?.country ?? null,
+        };
+      }),
+    }));
+
+    return {
+      campaign: { ...merged.campaign, syncedAt: campaign.syncedAt, removedAt: campaign.removedAt },
+      streams,
+      changes,
+      ...common,
+    };
+  }
+
+  async offers(query: string): Promise<OfferCatalogItemDto[]> {
+    const rows = await this.store.searchOffers(query);
+    return rows.map((row) => ({
+      id: row.offerId,
+      name: row.name,
+      state: row.state,
+      payoutValue: row.payoutValue,
+      payoutCurrency: row.payoutCurrency,
+      country: row.country,
+    }));
   }
 
   async remote(campaignId: number): Promise<RemoteCampaignDto> {
@@ -65,7 +124,7 @@ export class CampaignsQuery {
       removedInRemote: false,
       campaign: tree.campaign,
       streams: tree.streams.map((stream): StreamDto => {
-        const offers: OfferLineDto[] = stream.offers.map((offer) => {
+        const offers = stream.offers.map((offer) => {
           const catalogOffer: OfferCatalogRow | undefined = catalog.get(offer.offerId);
           return {
             offerId: offer.offerId,

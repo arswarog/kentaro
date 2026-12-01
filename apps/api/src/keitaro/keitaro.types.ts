@@ -55,3 +55,23 @@ export interface KeitaroTrafficSource {
   name: string;
   state: string;
 }
+
+export interface KeitaroCampaignUpdate {
+  name?: string;
+  alias?: string;
+  state?: string;
+  notes?: string;
+}
+
+export interface KeitaroStreamOfferUpdate {
+  offer_id: number;
+  share: number;
+  state: string;
+}
+
+export interface KeitaroStreamUpdate {
+  name?: string;
+  state?: string;
+  position?: number;
+  offers?: KeitaroStreamOfferUpdate[];
+}

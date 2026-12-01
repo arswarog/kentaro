@@ -2,12 +2,19 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import type {
   KeitaroCampaign,
+  KeitaroCampaignUpdate,
   KeitaroOffer,
   KeitaroStream,
+  KeitaroStreamUpdate,
   KeitaroTrafficSource,
 } from './keitaro.types.js';
 
-export type KeitaroErrorCode = 'unauthorized' | 'unavailable' | 'bad_response' | 'not_found';
+export type KeitaroErrorCode =
+  | 'unauthorized'
+  | 'unavailable'
+  | 'bad_response'
+  | 'not_found'
+  | 'rejected';
 
 export class KeitaroError extends Error {
   constructor(
@@ -39,8 +46,7 @@ export class KeitaroClient {
 
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const batch = await this.request<KeitaroCampaign[]>('GET', '/campaigns', {
-        offset: page * PAGE_SIZE,
-        limit: PAGE_SIZE,
+        query: { offset: page * PAGE_SIZE, limit: PAGE_SIZE },
       });
       for (const campaign of batch) campaigns.set(campaign.id, campaign);
       if (batch.length < PAGE_SIZE) break;
@@ -77,13 +83,21 @@ export class KeitaroClient {
     return this.request<KeitaroTrafficSource[]>('GET', '/traffic_sources');
   }
 
+  async updateCampaign(id: number, body: KeitaroCampaignUpdate): Promise<KeitaroCampaign> {
+    return this.request<KeitaroCampaign>('PUT', `/campaigns/${id}`, { body });
+  }
+
+  async updateStream(id: number, body: KeitaroStreamUpdate): Promise<KeitaroStream> {
+    return this.request<KeitaroStream>('PUT', `/streams/${id}`, { body });
+  }
+
   private async request<T>(
     method: string,
     path: string,
-    query: Record<string, string | number> = {},
+    options: { query?: Record<string, string | number>; body?: unknown } = {},
   ): Promise<T> {
     const url = new URL(`${this.config.keitaroBaseUrl}${path}`);
-    for (const [key, value] of Object.entries(query)) {
+    for (const [key, value] of Object.entries(options.query ?? {})) {
       url.searchParams.set(key, String(value));
     }
 
@@ -93,7 +107,12 @@ export class KeitaroClient {
     try {
       response = await fetch(url, {
         method,
-        headers: { 'Api-Key': this.config.keitaroApiKey, Accept: 'application/json' },
+        headers: {
+          'Api-Key': this.config.keitaroApiKey,
+          Accept: 'application/json',
+          ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       body = await response.text();
@@ -121,6 +140,15 @@ export class KeitaroClient {
       }
       if (response.status === 404) {
         throw new KeitaroError('not_found', 404, method, path, `${method} ${path} not found`);
+      }
+      if (response.status === 400 || response.status === 422) {
+        throw new KeitaroError(
+          'rejected',
+          response.status,
+          method,
+          path,
+          `Keitaro rejected the change (${response.status}): ${body.length > MAX_DETAIL_LENGTH ? `${body.slice(0, MAX_DETAIL_LENGTH)}…` : body}`,
+        );
       }
       throw new KeitaroError(
         'bad_response',

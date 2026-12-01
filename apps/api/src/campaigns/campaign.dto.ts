@@ -1,4 +1,5 @@
 import type { CampaignShape, StreamShape } from './campaign-tree.js';
+import type { CampaignChange } from './draft.js';
 
 export interface OfferLineDto {
   offerId: number;
@@ -37,6 +38,7 @@ export interface CampaignSummaryDto {
   removedAt: string | null;
   sameAsRemote: boolean;
   remoteFetchedAt: string | null;
+  changesCount: number;
 }
 
 export interface CampaignDetailDto {
@@ -44,6 +46,7 @@ export interface CampaignDetailDto {
   streams: StreamDto[];
   sameAsRemote: boolean;
   remoteFetchedAt: string | null;
+  changes: CampaignChange[];
 }
 
 export interface RemoteCampaignDto {
@@ -58,6 +61,15 @@ export type FetchStatus = 'added' | 'pending' | 'unchanged' | 'removed';
 export interface FetchResultItem {
   id: number;
   status: FetchStatus;
+}
+
+export interface OfferCatalogItemDto {
+  id: number;
+  name: string | null;
+  state: string | null;
+  payoutValue: number | null;
+  payoutCurrency: string | null;
+  country: string[];
 }
 
 export interface FetchReport {

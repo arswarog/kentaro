@@ -76,28 +76,33 @@ export function normalizeCampaignTree(
     streams: streams
       .slice()
       .sort((a, b) => a.position - b.position || a.id - b.id)
-      .map((stream) => ({
-        id: stream.id,
-        position: stream.position,
-        name: stream.name,
-        state: stream.state,
-        type: stream.type,
-        schema: stream.schema,
-        actionType: stream.action_type,
-        actionPayload:
-          typeof stream.action_payload === 'object' && stream.action_payload !== null
-            ? JSON.stringify(stream.action_payload)
-            : (stream.action_payload ?? null),
-        weight: Number(stream.weight ?? 0),
-        offers: (stream.offers ?? [])
-          .slice()
-          .sort((a, b) => a.offer_id - b.offer_id)
-          .map((offer) => ({
-            id: offer.id,
-            offerId: offer.offer_id,
-            share: offer.share,
-            state: offer.state,
-          })),
+      .map(normalizeStream),
+  };
+}
+
+/** Keitaro flow -> normalized stream shape; used by snapshots and by push responses. */
+export function normalizeStream(stream: KeitaroStream): StreamShape {
+  return {
+    id: stream.id,
+    position: stream.position,
+    name: stream.name,
+    state: stream.state,
+    type: stream.type,
+    schema: stream.schema,
+    actionType: stream.action_type,
+    actionPayload:
+      typeof stream.action_payload === 'object' && stream.action_payload !== null
+        ? JSON.stringify(stream.action_payload)
+        : (stream.action_payload ?? null),
+    weight: Number(stream.weight ?? 0),
+    offers: (stream.offers ?? [])
+      .slice()
+      .sort((a, b) => a.offer_id - b.offer_id)
+      .map((offer) => ({
+        id: offer.id,
+        offerId: offer.offer_id,
+        share: offer.share,
+        state: offer.state,
       })),
   };
 }

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
+import { CampaignChangeEntity } from '../db/entities/campaign-change.entity.js';
 import { CampaignSnapshotEntity } from '../db/entities/campaign-snapshot.entity.js';
 import { CampaignEntity } from '../db/entities/campaign.entity.js';
 import { OfferEntity } from '../db/entities/offer.entity.js';
@@ -8,6 +9,7 @@ import { StreamEntity } from '../db/entities/stream.entity.js';
 import type { KeitaroOffer } from '../keitaro/keitaro.types.js';
 import type { CampaignDto, CampaignSummaryDto, StreamDto } from './campaign.dto.js';
 import type { CampaignShape, CampaignTree, StreamOfferRef, StreamShape } from './campaign-tree.js';
+import type { CampaignChange, ChangeEntityType } from './draft.js';
 
 interface CampaignRow {
   id: number;
@@ -48,6 +50,7 @@ interface SummaryRow {
   synced_at: string;
   removed_at: string | null;
   remote_fetched_at: string | null;
+  changes_count: number;
 }
 
 interface StreamRow {
@@ -100,6 +103,7 @@ export interface SnapshotRecord {
 export interface OfferCatalogRow {
   offerId: number;
   name: string | null;
+  state: string | null;
   payoutValue: number | null;
   payoutCurrency: string | null;
   country: string[];
@@ -149,7 +153,9 @@ export class CampaignsStore {
              (SELECT COUNT(*) FROM stream_offers so
                JOIN streams s ON s.id = so.stream_id
                WHERE s.campaign_id = c.id AND s.removed_at IS NULL) AS offers_count,
-             snap.fetched_at AS remote_fetched_at
+             snap.fetched_at AS remote_fetched_at,
+             (SELECT COUNT(*) FROM campaign_changes ch
+               WHERE ch.campaign_id = c.id) AS changes_count
       FROM campaigns c
       LEFT JOIN campaign_snapshots snap ON snap.campaign_id = c.id
       ORDER BY c.remote_updated_at DESC, c.id DESC
@@ -173,6 +179,7 @@ export class CampaignsStore {
       removedAt: row.removed_at,
       sameAsRemote: row.remote_fetched_at === null,
       remoteFetchedAt: row.remote_fetched_at,
+      changesCount: row.changes_count,
     }));
   }
 
@@ -335,11 +342,12 @@ export class CampaignsStore {
     if (offerIds.length === 0) return new Map();
     const placeholders = offerIds.map(() => '?').join(', ');
     const rows = (await this.dataSource.query(
-      `SELECT id, name, payout_value, payout_currency, country FROM offers WHERE id IN (${placeholders})`,
+      `SELECT id, name, state, payout_value, payout_currency, country FROM offers WHERE id IN (${placeholders})`,
       offerIds,
     )) as {
       id: number;
       name: string | null;
+      state: string | null;
       payout_value: number | null;
       payout_currency: string | null;
       country: string | null;
@@ -350,6 +358,7 @@ export class CampaignsStore {
       catalog.set(row.id, {
         offerId: row.id,
         name: row.name,
+        state: row.state,
         payoutValue: row.payout_value,
         payoutCurrency: row.payout_currency,
         country: row.country === null ? [] : (JSON.parse(row.country) as string[]),
@@ -471,5 +480,96 @@ export class CampaignsStore {
       `DELETE FROM stream_offers WHERE stream_id IN (SELECT id FROM streams WHERE campaign_id = ?)`,
       [campaignId],
     );
+  }
+
+  async listChanges(
+    campaignId: number,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<CampaignChange[]> {
+    const rows = (await manager.query(
+      `SELECT entity_type, entity_key, field, value_json, updated_at
+       FROM campaign_changes WHERE campaign_id = ?
+       ORDER BY entity_type, entity_key, field`,
+      [campaignId],
+    )) as {
+      entity_type: ChangeEntityType;
+      entity_key: string;
+      field: string;
+      value_json: string;
+      updated_at: string;
+    }[];
+
+    return rows.map((row) => ({
+      entityType: row.entity_type,
+      entityKey: row.entity_key,
+      field: row.field,
+      value: JSON.parse(row.value_json) as unknown,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  async upsertChange(
+    manager: EntityManager,
+    campaignId: number,
+    entityType: ChangeEntityType,
+    entityKey: string,
+    field: string,
+    value: unknown,
+    now: string,
+  ): Promise<void> {
+    await manager.getRepository(CampaignChangeEntity).upsert(
+      {
+        campaignId,
+        entityType,
+        entityKey,
+        field,
+        valueJson: JSON.stringify(value),
+        updatedAt: now,
+      },
+      ['campaignId', 'entityType', 'entityKey', 'field'],
+    );
+  }
+
+  async deleteChange(
+    manager: EntityManager,
+    campaignId: number,
+    entityType: ChangeEntityType,
+    entityKey: string,
+    field: string,
+  ): Promise<void> {
+    await manager
+      .getRepository(CampaignChangeEntity)
+      .delete({ campaignId, entityType, entityKey, field });
+  }
+
+  async deleteChanges(manager: EntityManager, campaignId: number): Promise<void> {
+    await manager.getRepository(CampaignChangeEntity).delete({ campaignId });
+  }
+
+  async searchOffers(query: string, limit = 50): Promise<OfferCatalogRow[]> {
+    const rows = (await this.dataSource.query(
+      `SELECT id, name, state, payout_value, payout_currency, country
+       FROM offers
+       WHERE ? = '' OR name LIKE ?
+       ORDER BY name
+       LIMIT ?`,
+      [query, `%${query}%`, limit],
+    )) as {
+      id: number;
+      name: string | null;
+      state: string | null;
+      payout_value: number | null;
+      payout_currency: string | null;
+      country: string | null;
+    }[];
+
+    return rows.map((row) => ({
+      offerId: row.id,
+      name: row.name,
+      state: row.state,
+      payoutValue: row.payout_value,
+      payoutCurrency: row.payout_currency,
+      country: row.country === null ? [] : (JSON.parse(row.country) as string[]),
+    }));
   }
 }

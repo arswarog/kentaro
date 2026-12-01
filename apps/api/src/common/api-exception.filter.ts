@@ -24,7 +24,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof KeitaroError) {
       const status =
-        exception.code === 'unavailable' ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY;
+        exception.code === 'unavailable'
+          ? HttpStatus.GATEWAY_TIMEOUT
+          : exception.code === 'rejected'
+            ? HttpStatus.UNPROCESSABLE_ENTITY
+            : HttpStatus.BAD_GATEWAY;
       response.status(status).json({ code: `keitaro_${exception.code}`, message: exception.message });
       return;
     }
