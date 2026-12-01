@@ -56,6 +56,51 @@ export interface KeitaroTrafficSource {
   state: string;
 }
 
+export interface KeitaroDomain {
+  id: number;
+  name: string;
+  state?: string;
+}
+
+export interface KeitaroGroup {
+  id: number;
+  name: string;
+}
+
+export interface KeitaroCampaignCreate {
+  name: string;
+  alias?: string;
+  type?: 'position' | 'weight';
+  group_id?: number | string;
+  domain_id?: number;
+  traffic_source_id?: number;
+  notes?: string;
+}
+
+export interface KeitaroStreamFilterCreate {
+  name: string;
+  mode: 'accept' | 'reject';
+  payload?: string[];
+}
+
+export interface KeitaroStreamOffering {
+  offer_id: number;
+  share: number;
+  state?: 'active' | 'disabled';
+}
+
+export interface KeitaroStreamCreate {
+  campaign_id: number;
+  name: string;
+  type: 'forced' | 'regular' | 'default';
+  schema: 'landings' | 'redirect' | 'action';
+  action_type: string;
+  action_payload?: string | null;
+  position?: number;
+  filters?: KeitaroStreamFilterCreate[];
+  offers?: KeitaroStreamOffering[];
+}
+
 export interface KeitaroCampaignUpdate {
   name?: string;
   alias?: string;

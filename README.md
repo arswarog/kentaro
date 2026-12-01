@@ -93,8 +93,26 @@ yarn start
 - `DELETE /api/campaigns/:id/draft` сбрасывает pending-правки (доли возвращаются к базе),
   фиксы остаются; `DELETE .../draft/field` — одну правку, кроме `share` и локальных полей.
 
+### Создание кампании
+
+«Создать кампанию» на списке открывает форму: название, гео-код (ISO 3166-1 alpha-2), оффер,
+домен, группа, источник и URL редиректа (по умолчанию `https://www.google.com/`). Все списки —
+живые из КТ (`GET /api/create-options`), локальный каталог офферов не нужен.
+
+`POST /api/campaigns` создаёт кампанию с двумя потоками:
+
+- «Google» — `position 1`, `regular`, `schema: redirect`, `action_type: http`,
+  `action_payload` = URL редиректа, фильтр `country/accept/[GEO]`;
+- «Offer» — `position 2`, `default`, `schema: landings`, оффер со `share: 100`.
+
+Alias — случайные 8 hex. После создания сервис удаляет потоки, которые КТ мог создать сам,
+и сразу тянет кампанию в SQLite (`fetchOne`), поэтому карточка открывается без повторного
+fetch. Сбой создания потока — кампания best-effort уходит в архив, ответ `502 create_failed`
+с её id; сбой только переноса в базу — `502 created_not_mirrored`, кампания остаётся в КТ.
+
 Полный дизайн, DDL и контракты — `docs/plans/20261201-campaign-viewing.md`,
-пересчёт долей и фиксация — `docs/plans/20261201-share-rebalance.md`.
+пересчёт долей и фиксация — `docs/plans/20261201-share-rebalance.md`,
+создание кампании — `docs/plans/20261201-campaign-create.md`.
 
 ## API
 
@@ -102,6 +120,8 @@ yarn start
 | --- | --- | --- |
 | POST | `/api/fetch` | получить все кампании из КТ |
 | POST | `/api/campaigns/:id/fetch` | получить одну кампанию |
+| GET | `/api/create-options` | домены, группы, источники и офферы для формы создания |
+| POST | `/api/campaigns` | создать кампанию с потоками «Google» и «Offer» |
 | GET | `/api/campaigns` | список нашей версии |
 | GET | `/api/campaigns/:id` | карточка: кампания, потоки, офферы |
 | GET | `/api/campaigns/:id/remote` | карточка из снапшота (`404 no_remote_version`) |
@@ -121,7 +141,11 @@ yarn start
 `no_remote_version`, `invalid_campaign_id`, `invalid_stream_id`, `invalid_offer_id`,
 `stream_not_found`, `offer_not_found`, `invalid_field`, `unknown_offer`, `campaign_removed`,
 `share_split_impossible`, `no_changes`, `remote_changed`, `fetch_in_progress`, `keitaro_unauthorized`,
-`keitaro_unavailable`, `keitaro_bad_response`, `keitaro_rejected`, `internal_error`.
+`keitaro_unavailable`, `keitaro_bad_response`, `keitaro_rejected`, `internal_error`;
+для создания — `invalid_body`, `invalid_campaign_name`, `invalid_geo_code`,
+`invalid_google_url`, `invalid_domain_id`, `invalid_group_id`, `invalid_traffic_source_id`,
+`unknown_domain`, `unknown_group`, `unknown_traffic_source`, `create_failed`,
+`created_not_mirrored`.
 
 ## Скрипты (корень)
 
@@ -162,5 +186,6 @@ yarn workspace @kentaro/api start:prod   # node dist/main.js
 
 ## Вне скоупа
 
-История версий (правки хранятся только как текущий набор), создание и удаление потоков,
-фильтры потоков, лендинги, триггеры, постбэки, статистика.
+История версий (правки хранятся только как текущий набор), ручное создание и удаление
+кампаний и потоков (кроме шаблона «создавателя»), редактирование фильтров потоков, лендинги,
+триггеры, постбэки, статистика.

@@ -17,6 +17,7 @@ import type {
   FetchReport,
   RemoteCampaignDto,
 } from './campaign.dto.js';
+import { CampaignCreateService } from './campaign-create.service.js';
 import { CampaignsQuery } from './campaigns.query.js';
 import { DraftService } from './draft.service.js';
 import { readFixed, readRemoved } from './draft.js';
@@ -32,11 +33,17 @@ export class CampaignsController {
     private readonly pullService: PullService,
     private readonly draftService: DraftService,
     private readonly pushService: PushService,
+    private readonly createService: CampaignCreateService,
   ) {}
 
   @Get()
   list(): Promise<CampaignSummaryDto[]> {
     return this.query.list();
+  }
+
+  @Post()
+  create(@Body() body: unknown): Promise<CampaignDetailDto> {
+    return this.createService.create(body);
   }
 
   @Get(':id')

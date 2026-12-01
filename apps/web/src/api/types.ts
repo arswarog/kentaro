@@ -129,3 +129,33 @@ export interface FetchReport {
   offers: number;
   results: { id: number; status: FetchStatus }[];
 }
+
+export interface CatalogOption {
+  id: number;
+  name: string;
+  state: string | null;
+}
+
+export interface OfferOption {
+  id: number;
+  name: string;
+  state: string;
+  country: string[];
+}
+
+export interface CreateOptions {
+  domains: CatalogOption[];
+  groups: CatalogOption[];
+  trafficSources: CatalogOption[];
+  offers: OfferOption[];
+}
+
+export interface CreateCampaignBody {
+  name: string;
+  geoCode: string;
+  offerId: number;
+  googleUrl?: string;
+  domainId: number;
+  groupId: number;
+  trafficSourceId: number;
+}

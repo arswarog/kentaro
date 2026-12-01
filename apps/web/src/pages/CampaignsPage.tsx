@@ -3,12 +3,15 @@ import { api, describeError } from '../api/client.js';
 import type { CampaignSummary } from '../api/types.js';
 import { Banner } from '../components/Banner.js';
 import { CampaignTable } from '../components/CampaignTable.js';
+import { CreateCampaignDialog } from '../components/CreateCampaignDialog.js';
+import { navigate } from '../router/hash-router.js';
 
 export function CampaignsPage() {
   const [campaigns, setCampaigns] = useState<CampaignSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -44,15 +47,35 @@ export function CampaignsPage() {
     <>
       <header className="page-head">
         <h1>Кампании</h1>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => void fetchAll()}
-          disabled={busy}
-        >
-          {busy ? 'Получаем из КТ…' : 'Обновить из КТ'}
-        </button>
+        <div className="page-head__actions">
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => setCreating(true)}
+            disabled={busy}
+          >
+            Создать кампанию
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void fetchAll()}
+            disabled={busy}
+          >
+            {busy ? 'Получаем из КТ…' : 'Обновить из КТ'}
+          </button>
+        </div>
       </header>
+
+      {creating && (
+        <CreateCampaignDialog
+          onClose={() => setCreating(false)}
+          onCreated={(detail) => {
+            setCreating(false);
+            navigate(`/campaigns/${detail.campaign.id}`);
+          }}
+        />
+      )}
 
       {error && <Banner>{error}</Banner>}
       {campaigns === null && !error && <p className="muted">Загрузка…</p>}

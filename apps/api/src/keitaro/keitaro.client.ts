@@ -2,9 +2,13 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import type {
   KeitaroCampaign,
+  KeitaroCampaignCreate,
   KeitaroCampaignUpdate,
+  KeitaroDomain,
+  KeitaroGroup,
   KeitaroOffer,
   KeitaroStream,
+  KeitaroStreamCreate,
   KeitaroStreamUpdate,
   KeitaroTrafficSource,
 } from './keitaro.types.js';
@@ -83,6 +87,31 @@ export class KeitaroClient {
     return this.request<KeitaroTrafficSource[]>('GET', '/traffic_sources');
   }
 
+  async listDomains(): Promise<KeitaroDomain[]> {
+    return this.request<KeitaroDomain[]>('GET', '/domains');
+  }
+
+  async listGroups(): Promise<KeitaroGroup[]> {
+    return this.request<KeitaroGroup[]>('GET', '/groups');
+  }
+
+  async createCampaign(body: KeitaroCampaignCreate): Promise<KeitaroCampaign> {
+    return this.request<KeitaroCampaign>('POST', '/campaigns', { body });
+  }
+
+  async createStream(body: KeitaroStreamCreate): Promise<KeitaroStream> {
+    return this.request<KeitaroStream>('POST', '/streams', { body });
+  }
+
+  /** Moves a campaign to the Keitaro archive; there is no hard delete. */
+  async archiveCampaign(id: number): Promise<void> {
+    await this.request<unknown>('DELETE', `/campaigns/${id}`);
+  }
+
+  async deleteStream(id: number): Promise<void> {
+    await this.request<unknown>('DELETE', `/streams/${id}`);
+  }
+
   async updateCampaign(id: number, body: KeitaroCampaignUpdate): Promise<KeitaroCampaign> {
     return this.request<KeitaroCampaign>('PUT', `/campaigns/${id}`, { body });
   }
@@ -141,7 +170,7 @@ export class KeitaroClient {
       if (response.status === 404) {
         throw new KeitaroError('not_found', 404, method, path, `${method} ${path} not found`);
       }
-      if (response.status === 400 || response.status === 422) {
+      if (response.status === 400 || response.status === 406 || response.status === 422) {
         throw new KeitaroError(
           'rejected',
           response.status,
@@ -158,6 +187,8 @@ export class KeitaroClient {
         `Keitaro responded ${response.status}: ${body.length > MAX_DETAIL_LENGTH ? `${body.slice(0, MAX_DETAIL_LENGTH)}…` : body}`,
       );
     }
+
+    if (body.trim() === '') return undefined as T;
 
     try {
       return JSON.parse(body) as T;

@@ -67,6 +67,26 @@ export interface FetchResultItem {
   status: FetchStatus;
 }
 
+export interface CatalogOptionDto {
+  id: number;
+  name: string;
+  state: string | null;
+}
+
+export interface OfferOptionDto {
+  id: number;
+  name: string;
+  state: string;
+  country: string[];
+}
+
+export interface CreateOptionsDto {
+  domains: CatalogOptionDto[];
+  groups: CatalogOptionDto[];
+  trafficSources: CatalogOptionDto[];
+  offers: OfferOptionDto[];
+}
+
 export interface OfferCatalogItemDto {
   id: number;
   name: string | null;

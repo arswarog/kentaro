@@ -3,6 +3,8 @@ import type {
   CampaignDetail,
   CampaignPatch,
   CampaignSummary,
+  CreateCampaignBody,
+  CreateOptions,
   FetchReport,
   OfferCatalogItem,
   OfferPatch,
@@ -65,6 +67,9 @@ export const api = {
   getRemote: (id: number) => request<RemoteCampaign>(`/campaigns/${id}/remote`),
   listOffers: (query = '') =>
     request<OfferCatalogItem[]>(query ? `/offers?q=${encodeURIComponent(query)}` : '/offers'),
+  createOptions: () => request<CreateOptions>('/create-options'),
+  createCampaign: (body: CreateCampaignBody) =>
+    request<CampaignDetail>('/campaigns', { method: 'POST', body }),
   fetchAll: () => request<FetchReport>('/fetch', { method: 'POST' }),
   fetchOne: (id: number) => request<FetchReport>(`/campaigns/${id}/fetch`, { method: 'POST' }),
   pull: (id: number) => request<{ pulled: true }>(`/campaigns/${id}/pull`, { method: 'POST' }),

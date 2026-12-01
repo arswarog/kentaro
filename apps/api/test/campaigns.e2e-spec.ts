@@ -9,9 +9,13 @@ import { APP_CONFIG } from '../src/config/app-config.js';
 import { KeitaroClient } from '../src/keitaro/keitaro.client.js';
 import type {
   KeitaroCampaign,
+  KeitaroCampaignCreate,
   KeitaroCampaignUpdate,
+  KeitaroDomain,
+  KeitaroGroup,
   KeitaroOffer,
   KeitaroStream,
+  KeitaroStreamCreate,
   KeitaroStreamUpdate,
   KeitaroTrafficSource,
 } from '../src/keitaro/keitaro.types.js';
@@ -86,21 +90,46 @@ class FakeKeitaroClient {
 
   sources: KeitaroTrafficSource[] = [{ id: 836, name: 'FORTESTS', state: 'active' }];
 
+  domains: KeitaroDomain[] = [{ id: 1813, name: 'kt-emulator.test', state: 'active' }];
+
+  groups: KeitaroGroup[] = [{ id: 10332, name: 'FORTESTS' }];
+
+  createdCampaigns: KeitaroCampaign[] = [];
+
+  createdStreams: KeitaroStream[] = [];
+
+  deletedStreams: number[] = [];
+
+  archivedCampaigns: number[] = [];
+
+  private nextCampaignId = 1000;
+
+  private nextStreamId = 8000;
+
   updates: { campaigns: { id: number; body: KeitaroCampaignUpdate }[]; streams: { id: number; body: KeitaroStreamUpdate }[] } = {
     campaigns: [],
     streams: [],
   };
 
   async listCampaigns(): Promise<KeitaroCampaign[]> {
-    return this.removed ? [] : [this.campaign];
+    const archived = new Set(this.archivedCampaigns);
+    return [
+      ...(this.removed ? [] : [this.campaign]),
+      ...this.createdCampaigns.filter((campaign) => !archived.has(campaign.id)),
+    ];
   }
 
   async getCampaign(id: number): Promise<KeitaroCampaign | null> {
-    return this.removed || id !== this.campaign.id ? null : this.campaign;
+    if (this.archivedCampaigns.includes(id)) return null;
+    if (!this.removed && id === this.campaign.id) return this.campaign;
+    return this.createdCampaigns.find((campaign) => campaign.id === id) ?? null;
   }
 
-  async listCampaignStreams(): Promise<KeitaroStream[]> {
-    return this.removed ? [] : this.streams;
+  async listCampaignStreams(campaignId: number): Promise<KeitaroStream[]> {
+    return [
+      ...(this.removed ? [] : this.streams.filter((stream) => stream.campaign_id === campaignId)),
+      ...this.createdStreams.filter((stream) => stream.campaign_id === campaignId),
+    ];
   }
 
   async listOffers(): Promise<KeitaroOffer[]> {
@@ -109,6 +138,87 @@ class FakeKeitaroClient {
 
   async listTrafficSources(): Promise<KeitaroTrafficSource[]> {
     return this.sources;
+  }
+
+  async listDomains(): Promise<KeitaroDomain[]> {
+    return this.domains;
+  }
+
+  async listGroups(): Promise<KeitaroGroup[]> {
+    return this.groups;
+  }
+
+  async createCampaign(body: KeitaroCampaignCreate): Promise<KeitaroCampaign> {
+    const id = this.nextCampaignId++;
+    const campaign: KeitaroCampaign = {
+      id,
+      alias: body.alias ?? '',
+      name: body.name,
+      type: body.type ?? 'position',
+      state: 'active',
+      group_id: body.group_id === undefined ? null : Number(body.group_id),
+      group: 'FORTESTS',
+      domain_id: body.domain_id ?? null,
+      domain: 'https://kt-emulator.test/',
+      traffic_source_id: body.traffic_source_id ?? null,
+      cost_type: 'CPC',
+      cost_value: 0,
+      cost_currency: 'USD',
+      notes: '',
+      created_at: '2026-12-01 18:00:00',
+      updated_at: '2026-12-01 18:00:00',
+    };
+    this.createdCampaigns.push(campaign);
+    // Real Keitaro may ship a default stream with a new campaign; the creator must drop it.
+    this.createdStreams.push({
+      id: this.nextStreamId++,
+      campaign_id: id,
+      position: 1,
+      name: 'Default',
+      state: 'active',
+      type: 'default',
+      schema: 'landings',
+      action_type: 'http',
+      action_payload: null,
+      weight: 0,
+      offers: [],
+    });
+    return campaign;
+  }
+
+  async createStream(body: KeitaroStreamCreate): Promise<KeitaroStream> {
+    const id = this.nextStreamId++;
+    const stream: KeitaroStream = {
+      id,
+      campaign_id: body.campaign_id,
+      position: body.position ?? 1,
+      name: body.name,
+      state: 'active',
+      type: body.type,
+      schema: body.schema,
+      action_type: body.action_type,
+      action_payload: body.action_payload ?? null,
+      weight: 0,
+      offers: (body.offers ?? []).map((offer, index) => ({
+        id: id * 10 + index,
+        stream_id: id,
+        offer_id: offer.offer_id,
+        share: offer.share,
+        state: offer.state ?? 'active',
+      })),
+    };
+    this.createdStreams.push(stream);
+    return stream;
+  }
+
+  async deleteStream(id: number): Promise<void> {
+    this.deletedStreams.push(id);
+    this.streams = this.streams.filter((stream) => stream.id !== id);
+    this.createdStreams = this.createdStreams.filter((stream) => stream.id !== id);
+  }
+
+  async archiveCampaign(id: number): Promise<void> {
+    this.archivedCampaigns.push(id);
   }
 
   async updateCampaign(id: number, body: KeitaroCampaignUpdate): Promise<KeitaroCampaign> {
@@ -1091,5 +1201,93 @@ describe('Campaigns (e2e)', () => {
 
     const noSnapshot = await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(404);
     expect(noSnapshot.body.code).toBe('no_remote_version');
+  });
+
+  it('serves create options from the Keitaro catalogues', async () => {
+    const response = await request(app.getHttpServer()).get('/api/create-options').expect(200);
+
+    expect(response.body).toEqual({
+      domains: [{ id: 1813, name: 'kt-emulator.test', state: 'active' }],
+      groups: [{ id: 10332, name: 'FORTESTS', state: null }],
+      trafficSources: [{ id: 836, name: 'FORTESTS', state: 'active' }],
+      offers: [
+        { id: 18002, name: '18002 Fungiclean', state: 'active', country: ['TH'] },
+        { id: 18004, name: '18004 Hepatix', state: 'active', country: ['DE'] },
+      ],
+    });
+  });
+
+  it('creates a campaign with the google and offer streams and mirrors it', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/campaigns')
+      .send({
+        name: 'DE Detox',
+        geoCode: 'de',
+        offerId: 18002,
+        domainId: 1813,
+        groupId: 10332,
+        trafficSourceId: 836,
+      })
+      .expect(201);
+
+    expect(response.body.campaign).toMatchObject({
+      id: 1000,
+      name: 'DE Detox',
+      domainName: 'kt-emulator.test',
+      trafficSourceName: 'FORTESTS',
+      state: 'active',
+    });
+    expect(fake.createdCampaigns[0].alias).toMatch(/^[0-9a-f]{8}$/);
+    expect(fake.deletedStreams).toEqual([8000]);
+    expect(response.body.streams).toHaveLength(2);
+    expect(response.body.streams[0]).toMatchObject({
+      name: 'Google',
+      type: 'regular',
+      schema: 'redirect',
+      actionType: 'http',
+      actionPayload: 'https://www.google.com/',
+      position: 1,
+    });
+    expect(response.body.streams[1]).toMatchObject({
+      name: 'Offer',
+      type: 'default',
+      position: 2,
+      offers: [{ offerId: 18002, share: 100, name: '18002 Fungiclean', removed: false }],
+    });
+
+    const local = await request(app.getHttpServer()).get('/api/campaigns/1000').expect(200);
+    expect(local.body.campaign.name).toBe('DE Detox');
+    expect(local.body.streams).toHaveLength(2);
+    expect(local.body.sameAsRemote).toBe(true);
+  });
+
+  it('rejects create input before touching Keitaro', async () => {
+    const badGeo = await request(app.getHttpServer())
+      .post('/api/campaigns')
+      .send({
+        name: 'DE Detox',
+        geoCode: 'D1',
+        offerId: 18002,
+        domainId: 1813,
+        groupId: 10332,
+        trafficSourceId: 836,
+      })
+      .expect(422);
+    expect(badGeo.body.code).toBe('invalid_geo_code');
+
+    const unknownOffer = await request(app.getHttpServer())
+      .post('/api/campaigns')
+      .send({
+        name: 'DE Detox',
+        geoCode: 'DE',
+        offerId: 999999,
+        domainId: 1813,
+        groupId: 10332,
+        trafficSourceId: 836,
+      })
+      .expect(422);
+    expect(unknownOffer.body.code).toBe('unknown_offer');
+
+    expect(fake.createdCampaigns).toHaveLength(0);
   });
 });
