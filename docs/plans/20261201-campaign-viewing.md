@@ -1,6 +1,6 @@
 # Просмотр кампаний Keitaro (фаза 1: read-only + стейджинг для редактирования)
 
-Статус: дизайн согласован, реализация не начата.
+Статус: реализовано (фаза 1). Фактические имена файлов миграции и модулей — см. `apps/api/src`.
 Стенд: `https://keitaro-for-tests.etolegko.com/admin_api/v1`, ключ в `.env` (`KEITARO_API_KEY`).
 
 ## Цель
@@ -222,7 +222,7 @@ KEITARO_API_KEY=
 apps/api/src/
   config/config.ts                    типизированное чтение env
   db/entities/{campaign,stream,stream-offer,offer,campaign-snapshot}.entity.ts
-  db/migrations/001-init.ts
+  db/migrations/1796130086125-init.ts
   keitaro/keitaro.client.ts           fetch, пагинация, ошибки
   keitaro/keitaro.types.ts            wire-DTO по openapi.json
   campaigns/campaign.tree.ts          CampaignTree + нормализация
