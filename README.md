@@ -1,7 +1,7 @@
 # Kentaro
 
-Монорепозиторий: NestJS API + React SPA (Vite, без SSR). Просмотр кампаний трекера Keitaro:
-своя копия в SQLite, получение состояния из КТ и перенос изменений.
+Монорепозиторий: NestJS API + React SPA (Vite, без SSR). Кампании трекера Keitaro: своя копия
+в SQLite, получение состояния из КТ, редактирование с хранением правок и отправкой в КТ.
 
 ## Стек
 
@@ -55,6 +55,21 @@ yarn start
 
 `sameAsRemote` в списке и карточке показывает, совпадает ли наша версия с последним fetch.
 
+### Редактирование
+
+Правки хранятся на сервере в `campaign_changes`: по строке на изменённое поле
+(`campaign`, `stream` или `stream_offer`), значения подмешиваются к нашей версии при чтении,
+а `changes` в карточке перечисляет их для подсветки и отмены.
+
+- правятся: кампания (`name`, `alias`, `state`, `notes`), потоки (`name`, `state`, `position`),
+  офферы в потоке (доля, состояние, добавление);
+- «убрать» оффер не удаляет его из потока, а ставит долю `0` — так требует постановка;
+- `POST /api/campaigns/:id/push` сверяет нашу версию с текущей КТ и, если КТ успел измениться,
+  отвечает `409 remote_changed` (сначала `fetch` + `pull`), не перезаписывая чужие изменения;
+- при успехе отправляются `PUT /campaigns/:id` и `PUT /streams/:id` (набор офферов — целиком),
+  ответы КТ становятся нашей версией, правки очищаются;
+- `DELETE /api/campaigns/:id/draft` сбрасывает все правки, `DELETE .../draft/field` — одну.
+
 Полный дизайн, DDL и контракты — `docs/plans/20261201-campaign-viewing.md`.
 
 ## API
@@ -67,10 +82,20 @@ yarn start
 | GET | `/api/campaigns/:id` | карточка: кампания, потоки, офферы |
 | GET | `/api/campaigns/:id/remote` | карточка из снапшота (`404 no_remote_version`) |
 | POST | `/api/campaigns/:id/pull` | применить снапшот |
+| PATCH | `/api/campaigns/:id` | правка полей кампании |
+| PATCH | `/api/campaigns/:id/streams/:streamId` | правка потока |
+| PUT | `/api/campaigns/:id/streams/:streamId/offers/:offerId` | доля/состояние или добавление оффера |
+| DELETE | `/api/campaigns/:id/streams/:streamId/offers/:offerId` | «убрать» оффер (доля 0) |
+| POST | `/api/campaigns/:id/push` | отправить правки в КТ |
+| DELETE | `/api/campaigns/:id/draft` | сбросить все правки |
+| DELETE | `/api/campaigns/:id/draft/field` | отменить одну правку (`entityType`, `entityKey`, `field`) |
+| GET | `/api/offers?q=` | каталог офферов для выбора |
 
 Ошибки приходят как `{"code": "...", "message": "..."}`: `campaign_not_found`,
-`no_remote_version`, `invalid_campaign_id`, `fetch_in_progress`, `keitaro_unauthorized`,
-`keitaro_unavailable`, `keitaro_bad_response`, `internal_error`.
+`no_remote_version`, `invalid_campaign_id`, `invalid_stream_id`, `invalid_offer_id`,
+`stream_not_found`, `offer_not_found`, `invalid_field`, `unknown_offer`, `campaign_removed`,
+`no_changes`, `remote_changed`, `fetch_in_progress`, `keitaro_unauthorized`,
+`keitaro_unavailable`, `keitaro_bad_response`, `keitaro_rejected`, `internal_error`.
 
 ## Скрипты (корень)
 
@@ -111,5 +136,5 @@ yarn workspace @kentaro/api start:prod   # node dist/main.js
 
 ## Вне скоупа
 
-Редактирование и отправка изменений в КТ (`push`), история версий, фильтры потоков, лендинги,
-триггеры, постбэки, статистика.
+История версий (правки хранятся только как текущий набор), создание и удаление потоков,
+фильтры потоков, лендинги, триггеры, постбэки, статистика.
