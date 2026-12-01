@@ -1,0 +1,25 @@
+{
+  "name": "kentaro",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "yarn@4.18.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "start": "yarn workspaces foreach --all --exclude kentaro --parallel --topological --interlaced run dev",
+    "dev": "yarn start",
+    "dev:api": "yarn workspace @kentaro/api dev",
+    "dev:web": "yarn workspace @kentaro/web dev",
+    "build": "yarn workspaces foreach --all --exclude kentaro --topological run build",
+    "test": "yarn workspaces foreach --all --exclude kentaro --topological run test",
+    "lint": "yarn workspaces foreach --all --exclude kentaro run lint",
+    "format": "prettier --write \"apps/**/*.{ts,tsx,js,json,md,css,html}\""
+  },
+  "devDependencies": {
+    "prettier": "^3.4.2"
+  }
+}
