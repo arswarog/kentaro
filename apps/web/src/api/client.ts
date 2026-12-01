@@ -79,6 +79,16 @@ export const api = {
       method: 'PUT',
       body: patch,
     }),
+  setOfferFixed: (id: number, streamId: number, offerId: number, fixed: boolean) =>
+    request<CampaignDetail>(`/campaigns/${id}/streams/${streamId}/offers/${offerId}/fixed`, {
+      method: 'PUT',
+      body: { fixed },
+    }),
+  setOfferRemoved: (id: number, streamId: number, offerId: number, removed: boolean) =>
+    request<CampaignDetail>(`/campaigns/${id}/streams/${streamId}/offers/${offerId}/removed`, {
+      method: 'PUT',
+      body: { removed },
+    }),
   removeOffer: (id: number, streamId: number, offerId: number) =>
     request<CampaignDetail>(`/campaigns/${id}/streams/${streamId}/offers/${offerId}`, {
       method: 'DELETE',

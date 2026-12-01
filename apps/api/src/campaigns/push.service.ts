@@ -15,7 +15,7 @@ import {
   normalizeStream,
 } from './campaign-tree.js';
 import { CampaignsStore } from './campaigns.store.js';
-import { applyChanges } from './draft.js';
+import { OFFER_REMOVED_FIELD, applyChanges, isLocalField } from './draft.js';
 
 @Injectable()
 export class PushService {
@@ -52,7 +52,9 @@ export class PushService {
       );
     }
 
-    const changes = await this.store.listChanges(campaignId);
+    const changes = (await this.store.listChanges(campaignId)).filter(
+      (change) => !isLocalField(change.field),
+    );
     if (changes.length === 0) {
       throw new ApiError(HttpStatus.BAD_REQUEST, 'no_changes', 'There are no pending changes');
     }
@@ -114,11 +116,23 @@ export class PushService {
           Number(change.entityKey.split(':')[0]) === streamId,
       );
       if (hasOfferChanges) {
-        body.offers = mergedStream.offers.map((offer) => ({
-          offer_id: offer.offerId,
-          share: offer.share,
-          state: offer.state,
-        }));
+        const removedOfferIds = new Set<number>();
+        for (const change of changes) {
+          if (change.entityType !== 'stream_offer' || change.field !== OFFER_REMOVED_FIELD) {
+            continue;
+          }
+          if (change.value !== true) continue;
+          const [streamPart, offerPart] = change.entityKey.split(':');
+          if (Number(streamPart) !== streamId) continue;
+          removedOfferIds.add(Number(offerPart));
+        }
+        body.offers = mergedStream.offers
+          .filter((offer) => !removedOfferIds.has(offer.offerId))
+          .map((offer) => ({
+            offer_id: offer.offerId,
+            share: offer.share,
+            state: offer.state,
+          }));
       }
 
       updatedStreams.set(streamId, await this.client.updateStream(streamId, body));
@@ -138,7 +152,8 @@ export class PushService {
     const now = new Date().toISOString();
     await this.dataSource.transaction(async (manager) => {
       await this.store.writeTree(manager, finalTree, now);
-      await this.store.deleteChanges(manager, campaignId);
+      await this.store.deletePendingChanges(manager, campaignId);
+      await this.store.pruneOrphanLocalChanges(manager, campaignId);
       await this.store.deleteSnapshot(manager, campaignId);
     });
 

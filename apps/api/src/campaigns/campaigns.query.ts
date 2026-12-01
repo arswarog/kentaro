@@ -4,12 +4,13 @@ import type {
   CampaignDetailDto,
   CampaignSummaryDto,
   OfferCatalogItemDto,
+  OfferLineDto,
   RemoteCampaignDto,
   StreamDto,
 } from './campaign.dto.js';
 import type { CampaignTree } from './campaign-tree.js';
 import { type OfferCatalogRow, CampaignsStore } from './campaigns.store.js';
-import { applyChanges } from './draft.js';
+import { applyChanges, isLocalField } from './draft.js';
 
 @Injectable()
 export class CampaignsQuery {
@@ -31,6 +32,7 @@ export class CampaignsQuery {
 
     const snapshot = await this.store.getSnapshot(campaignId);
     const changes = await this.store.listChanges(campaignId);
+    const visibleChanges = changes.filter((change) => !isLocalField(change.field));
     const base = campaign.removedAt === null ? await this.store.loadTree(campaignId) : null;
 
     const common = {
@@ -48,21 +50,28 @@ export class CampaignsQuery {
     }
 
     const merged = applyChanges(base, changes);
-    const catalog = await this.store.loadOfferCatalog([
-      ...new Set(merged.streams.flatMap((stream) => stream.offers.map((offer) => offer.offerId))),
-    ]);
+    const fixedKeys = await this.store.loadFixedKeys(campaignId);
+    const removedKeys = await this.store.loadRemovedKeys(campaignId);
+    const softDeleted = await this.store.loadSoftDeletedOffers(campaignId);
 
-    const streams: StreamDto[] = merged.streams.map((stream) => ({
-      id: stream.id,
-      position: stream.position,
-      name: stream.name,
-      state: stream.state,
-      type: stream.type,
-      schema: stream.schema,
-      actionType: stream.actionType,
-      actionPayload: stream.actionPayload,
-      weight: stream.weight,
-      offers: stream.offers.map((offer) => {
+    const catalogIds = new Set<number>();
+    for (const stream of merged.streams) {
+      for (const offer of stream.offers) catalogIds.add(offer.offerId);
+    }
+    for (const row of softDeleted) catalogIds.add(row.offerId);
+    const catalog = await this.store.loadOfferCatalog([...catalogIds]);
+
+    const softDeletedByStream = new Map<number, typeof softDeleted>();
+    for (const row of softDeleted) {
+      const list = softDeletedByStream.get(row.streamId) ?? [];
+      list.push(row);
+      softDeletedByStream.set(row.streamId, list);
+    }
+
+    const streams: StreamDto[] = merged.streams.map((stream) => {
+      const offers: OfferLineDto[] = stream.offers.map((offer) => {
+        const key = `${stream.id}:${offer.offerId}`;
+        const removed = removedKeys.has(key);
         const row: OfferCatalogRow | undefined = catalog.get(offer.offerId);
         return {
           offerId: offer.offerId,
@@ -72,14 +81,45 @@ export class CampaignsQuery {
           payoutValue: row?.payoutValue ?? null,
           payoutCurrency: row?.payoutCurrency ?? null,
           country: row?.country ?? null,
+          fixed: !removed && fixedKeys.has(key),
+          removed,
         };
-      }),
-    }));
+      });
+      const present = new Set(offers.map((offer) => offer.offerId));
+      for (const row of softDeletedByStream.get(stream.id) ?? []) {
+        if (present.has(row.offerId)) continue;
+        const catalogOffer = catalog.get(row.offerId);
+        offers.push({
+          offerId: row.offerId,
+          share: row.share,
+          state: row.state,
+          name: catalogOffer?.name ?? null,
+          payoutValue: catalogOffer?.payoutValue ?? null,
+          payoutCurrency: catalogOffer?.payoutCurrency ?? null,
+          country: catalogOffer?.country ?? null,
+          fixed: false,
+          removed: true,
+        });
+      }
+      offers.sort((a, b) => a.offerId - b.offerId);
+      return {
+        id: stream.id,
+        position: stream.position,
+        name: stream.name,
+        state: stream.state,
+        type: stream.type,
+        schema: stream.schema,
+        actionType: stream.actionType,
+        actionPayload: stream.actionPayload,
+        weight: stream.weight,
+        offers,
+      };
+    });
 
     return {
       campaign: { ...merged.campaign, syncedAt: campaign.syncedAt, removedAt: campaign.removedAt },
       streams,
-      changes,
+      changes: visibleChanges,
       ...common,
     };
   }
@@ -134,6 +174,8 @@ export class CampaignsQuery {
             payoutValue: catalogOffer?.payoutValue ?? null,
             payoutCurrency: catalogOffer?.payoutCurrency ?? null,
             country: catalogOffer?.country ?? null,
+            fixed: false,
+            removed: false,
           };
         });
         return {

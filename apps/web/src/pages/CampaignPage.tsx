@@ -278,11 +278,17 @@ export function CampaignPage({ id }: { id: number }) {
             onOffer={(streamId: number, offerId: number, patch: OfferPatch) =>
               runDraft(() => api.putOffer(id, streamId, offerId, patch))
             }
+            onOfferFixed={(streamId: number, offerId: number, fixed: boolean) =>
+              runDraft(() => api.setOfferFixed(id, streamId, offerId, fixed))
+            }
+            onOfferRemoved={(streamId: number, offerId: number, removed: boolean) =>
+              runDraft(() => api.setOfferRemoved(id, streamId, offerId, removed))
+            }
             onRemoveOffer={(streamId: number, offerId: number) =>
               runDraft(() => api.removeOffer(id, streamId, offerId))
             }
             onAddOffer={(streamId: number, offerId: number) =>
-              runDraft(() => api.putOffer(id, streamId, offerId, { share: 0, state: 'active' }))
+              runDraft(() => api.putOffer(id, streamId, offerId, { state: 'active' }))
             }
             onRevert={(change: CampaignChange) => runDraft(() => api.revertField(id, change))}
           />

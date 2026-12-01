@@ -1,10 +1,13 @@
-import { Column, Entity, PrimaryColumn } from 'typeorm';
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
 
-/** Offer attached to a Keitaro flow; the whole set is replaced on every fetch. */
+/**
+ * Offer attached to a Keitaro flow. Rows are reconciled on every fetch/pull/push:
+ * the stable key is (stream_id, offer_id), `id` is a local surrogate primary key
+ * and the Keitaro link row id is not stored.
+ */
 @Entity('stream_offers')
 export class StreamOfferEntity {
-  /** Keitaro's own row id from the flow response. */
-  @PrimaryColumn({ type: 'integer' })
+  @PrimaryGeneratedColumn('increment')
   id!: number;
 
   @Column({ name: 'stream_id', type: 'integer' })
@@ -18,4 +21,8 @@ export class StreamOfferEntity {
 
   @Column({ type: 'text' })
   state!: string;
+
+  /** Set when Keitaro no longer has the offer in this flow; the row is kept. */
+  @Column({ name: 'removed_at', type: 'text', nullable: true })
+  removedAt!: string | null;
 }

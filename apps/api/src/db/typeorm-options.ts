@@ -11,6 +11,7 @@ import { StreamOfferEntity } from './entities/stream-offer.entity.js';
 import { StreamEntity } from './entities/stream.entity.js';
 import { InitSchema1796130086125 } from './migrations/1796130086125-init.js';
 import { CampaignChanges1796130600000 } from './migrations/1796130600000-campaign-changes.js';
+import { StreamOfferRemovedAt1796131200000 } from './migrations/1796131200000-stream-offer-removed-at.js';
 
 export const DB_ENTITIES = [
   CampaignEntity,
@@ -28,7 +29,11 @@ export function createTypeOrmOptions(config: AppConfig): DataSourceOptions {
     type: 'better-sqlite3',
     database: config.dbPath,
     entities: DB_ENTITIES,
-    migrations: [InitSchema1796130086125, CampaignChanges1796130600000],
+    migrations: [
+      InitSchema1796130086125,
+      CampaignChanges1796130600000,
+      StreamOfferRemovedAt1796131200000,
+    ],
     migrationsRun: true,
     synchronize: false,
     prepareDatabase: (db: Database) => {

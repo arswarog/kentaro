@@ -42,7 +42,10 @@ yarn start
 Слои, в терминах git:
 
 - **наша версия** — таблицы `campaigns`, `streams`, `stream_offers`, `offers` в SQLite
-  (`DB_PATH`); в них пишут только `fetch`, `pull` и обновление каталога офферов;
+  (`DB_PATH`); в них пишут только `fetch`, `pull` и обновление каталога офферов.
+  `stream_offers` синхронизируются reconcile-ом по ключу `(stream_id, offer_id)`: оффер,
+  пропавший из потока в КТ, не удаляется, а получает `removed_at` и фильтруется во всех
+  чтениях; при возврате в КТ строка «воскрешается»;
 - **состояние КТ** — `campaign_snapshots`: одна строка на кампанию, полученная `fetch`,
   живёт до `pull`;
 - `POST /api/fetch` (все кампании) и `POST /api/campaigns/:id/fetch` — забирают кампанию,
@@ -51,7 +54,8 @@ yarn start
 - `GET /api/campaigns/:id/remote` — та же структура, что у карточки, но из снапшота;
   сравнение и подсветка различий считаются на фронте;
 - `POST /api/campaigns/:id/pull` — переносит снапшот в нашу версию и удаляет его;
-  пропавшая в КТ кампания помечается `removed_at` (строки не удаляются).
+  пропавшая в КТ кампания помечается `removed_at`, её офферы — тоже (строки не удаляются).
+  Pending-правки офферов, которых больше нет в КТ, сбрасываются; локальные флаги сохраняются.
 
 `sameAsRemote` в списке и карточке показывает, совпадает ли наша версия с последним fetch.
 
@@ -63,14 +67,34 @@ yarn start
 
 - правятся: кампания (`name`, `alias`, `state`, `notes`), потоки (`name`, `state`, `position`),
   офферы в потоке (доля, состояние, добавление);
-- «убрать» оффер не удаляет его из потока, а ставит долю `0` — так требует постановка;
+- **доли**: сумма долей в потоке — ровно `100`. При добавлении, возврате и удалении оффера
+  незафиксированные офферы делят бюджет поровну целыми числами; остаток раздаётся по `+1`
+  первым офферам по возрастанию `offerId`. Если собрать `100` нельзя (фиксы заняли бюджет,
+  подвижным не хватает по `1%` или подвижных нет при `fixedSum ≠ 100`) — `422 share_split_impossible`;
+- **фиксация доли** — локальный флаг `@fixed` в `campaign_changes` (префикс `@` = локальное
+  поле: в КТ не уходит, в `changes`/счётчик правок не попадает). Постановка фикса не меняет
+  доли; снятие фикса пересчитывает всех подвижных. Ручной ввод доли у активного оффера
+  фиксирует её и пересчитывает остальных; ввод `0` = «убрать»; ввод `>0` у оффера с долей `0`
+  возвращает его подвижным и сбрасывает фикс. Добавление оффера тоже сбрасывает старый фикс;
+- фиксы переживают `push`, `fetch`, `pull` и «Сбросить правки»; фиксы офферов, добавить
+  которых можно только из отброшенного черновика, при сбросе удаляются;
+- «убрать» оффер не меняет его долю: ставится pending-пометка `removed`, оффер исключается
+  из распределения и остаётся в списке как «убран». При push он не попадает в набор и
+  удаляется из потока в КТ; после ответа его строка получает `removed_at`, но продолжает
+  показываться как удалённая. Кнопка «вернуть» снимает пометку (фиксация сбрасывается),
+  доли пересчитываются как при добавлении. Установить долю `0` в поле ввода нельзя
+  (минимум `1`); удаление — только кнопкой «убрать»;
 - `POST /api/campaigns/:id/push` сверяет нашу версию с текущей КТ и, если КТ успел измениться,
-  отвечает `409 remote_changed` (сначала `fetch` + `pull`), не перезаписывая чужие изменения;
-- при успехе отправляются `PUT /campaigns/:id` и `PUT /streams/:id` (набор офферов — целиком),
-  ответы КТ становятся нашей версией, правки очищаются;
-- `DELETE /api/campaigns/:id/draft` сбрасывает все правки, `DELETE .../draft/field` — одну.
+  отвечает `409 remote_changed` (сначала `fetch` + `pull`), не перезаписывая чужие изменения.
+  В КТ уходят только pending-правки; fix-only черновик получает `400 no_changes`;
+- при успехе отправляются `PUT /campaigns/:id` и `PUT /streams/:id` (набор офферов — целиком,
+  без офферов с пометкой `removed` — КТ удаляет их из потока), ответы КТ становятся нашей
+  версией, pending-правки очищаются, локальные фиксы сохраняются;
+- `DELETE /api/campaigns/:id/draft` сбрасывает pending-правки (доли возвращаются к базе),
+  фиксы остаются; `DELETE .../draft/field` — одну правку, кроме `share` и локальных полей.
 
-Полный дизайн, DDL и контракты — `docs/plans/20261201-campaign-viewing.md`.
+Полный дизайн, DDL и контракты — `docs/plans/20261201-campaign-viewing.md`,
+пересчёт долей и фиксация — `docs/plans/20261201-share-rebalance.md`.
 
 ## API
 
@@ -84,17 +108,19 @@ yarn start
 | POST | `/api/campaigns/:id/pull` | применить снапшот |
 | PATCH | `/api/campaigns/:id` | правка полей кампании |
 | PATCH | `/api/campaigns/:id/streams/:streamId` | правка потока |
-| PUT | `/api/campaigns/:id/streams/:streamId/offers/:offerId` | доля/состояние или добавление оффера |
-| DELETE | `/api/campaigns/:id/streams/:streamId/offers/:offerId` | «убрать» оффер (доля 0) |
+| PUT | `/api/campaigns/:id/streams/:streamId/offers/:offerId` | доля/состояние; `share>0` фиксирует долю и пересчитывает остальных; новый оффер — без `share` (доля считается) |
+| PUT | `/api/campaigns/:id/streams/:streamId/offers/:offerId/fixed` | `{fixed: true\|false}`: зафиксировать/снять фиксацию (снятие пересчитывает) |
+| PUT | `/api/campaigns/:id/streams/:streamId/offers/:offerId/removed` | `{removed: true\|false}`: убрать/вернуть оффер (доля сохраняется, возврат сбрасывает фиксацию) |
+| DELETE | `/api/campaigns/:id/streams/:streamId/offers/:offerId` | «убрать» оффер (пометка `removed`); при push удаляется из КТ |
 | POST | `/api/campaigns/:id/push` | отправить правки в КТ |
-| DELETE | `/api/campaigns/:id/draft` | сбросить все правки |
-| DELETE | `/api/campaigns/:id/draft/field` | отменить одну правку (`entityType`, `entityKey`, `field`) |
+| DELETE | `/api/campaigns/:id/draft` | сбросить pending-правки (фиксы остаются) |
+| DELETE | `/api/campaigns/:id/draft/field` | отменить одну правку (`entityType`, `entityKey`, `field`); `share` и локальные поля → 422 |
 | GET | `/api/offers?q=` | каталог офферов для выбора |
 
 Ошибки приходят как `{"code": "...", "message": "..."}`: `campaign_not_found`,
 `no_remote_version`, `invalid_campaign_id`, `invalid_stream_id`, `invalid_offer_id`,
 `stream_not_found`, `offer_not_found`, `invalid_field`, `unknown_offer`, `campaign_removed`,
-`no_changes`, `remote_changed`, `fetch_in_progress`, `keitaro_unauthorized`,
+`share_split_impossible`, `no_changes`, `remote_changed`, `fetch_in_progress`, `keitaro_unauthorized`,
 `keitaro_unavailable`, `keitaro_bad_response`, `keitaro_rejected`, `internal_error`.
 
 ## Скрипты (корень)

@@ -4,6 +4,16 @@ import type { CampaignShape, CampaignTree, StreamShape } from './campaign-tree.j
 
 export type ChangeEntityType = 'campaign' | 'stream' | 'stream_offer';
 
+/** Fields starting with '@' are local-only: stored in campaign_changes, never sent to Keitaro. */
+export const LOCAL_FIELD_MARK = '@';
+export const OFFER_FIXED_FIELD = `${LOCAL_FIELD_MARK}fixed`;
+/** Pending removal of an offer; share keeps its value and the offer is omitted on push. */
+export const OFFER_REMOVED_FIELD = 'removed';
+
+export function isLocalField(field: string): boolean {
+  return field.startsWith(LOCAL_FIELD_MARK);
+}
+
 export interface CampaignChange {
   entityType: ChangeEntityType;
   entityKey: string;
@@ -42,6 +52,8 @@ export function applyChanges(tree: CampaignTree, changes: CampaignChange[]): Cam
   const streamById = new Map(streams.map((stream) => [stream.id, stream]));
 
   for (const change of changes) {
+    if (isLocalField(change.field)) continue;
+
     if (change.entityType === 'campaign') {
       campaign = applyCampaignField(campaign, change.field, change.value);
       continue;
@@ -57,6 +69,7 @@ export function applyChanges(tree: CampaignTree, changes: CampaignChange[]): Cam
     }
 
     const offerId = Number(offerPart);
+    if (change.field === OFFER_REMOVED_FIELD) continue;
     let offer = stream.offers.find((item) => item.offerId === offerId);
     if (!offer) {
       offer = { id: 0, offerId, share: 0, state: 'active' };
@@ -152,4 +165,20 @@ export function readPosition(value: unknown): number {
     throw invalidField('position', 'must be a positive integer');
   }
   return position;
+}
+
+export function readFixed(value: unknown): boolean {
+  const record = readRecord(value);
+  if (typeof record.fixed !== 'boolean') {
+    throw invalidField('fixed', 'must be a boolean');
+  }
+  return record.fixed;
+}
+
+export function readRemoved(value: unknown): boolean {
+  const record = readRecord(value);
+  if (typeof record.removed !== 'boolean') {
+    throw invalidField('removed', 'must be a boolean');
+  }
+  return record.removed;
 }

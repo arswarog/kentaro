@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
+import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import type { AppConfig } from '../src/config/app-config.js';
 import { APP_CONFIG } from '../src/config/app-config.js';
@@ -140,6 +141,20 @@ describe('Campaigns (e2e)', () => {
   let app: INestApplication<App>;
   let fake: FakeKeitaroClient;
 
+  function ensureOffers(...ids: number[]): void {
+    for (const id of ids) {
+      if (fake.offers.some((offer) => offer.id === id)) continue;
+      fake.offers.push({
+        id,
+        name: `offer ${id}`,
+        state: 'active',
+        payout_value: 10,
+        payout_currency: 'USD',
+        country: ['TH'],
+      });
+    }
+  }
+
   beforeEach(async () => {
     fake = new FakeKeitaroClient();
     const moduleFixture = await Test.createTestingModule({ imports: [AppModule] })
@@ -246,6 +261,653 @@ describe('Campaigns (e2e)', () => {
     await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(404);
   });
 
+  it('soft-deletes offers removed in Keitaro and revives them on return', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+
+    const [firstOffer] = fake.streams[0].offers ?? [];
+    fake.streams = [{ ...fake.streams[0], offers: [firstOffer] }];
+
+    const staged = await request(app.getHttpServer()).post('/api/campaigns/936/fetch').expect(201);
+    expect(staged.body.results).toEqual([{ id: 936, status: 'pending' }]);
+    await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(201);
+
+    const hidden = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(
+      hidden.body.streams[0].offers.map((offer: { offerId: number; removed: boolean; share: number }) => [
+        offer.offerId,
+        offer.removed,
+        offer.share,
+      ]),
+    ).toEqual([
+      [18002, false, 50],
+      [18004, true, 50],
+    ]);
+    const hiddenList = await request(app.getHttpServer()).get('/api/campaigns').expect(200);
+    expect(hiddenList.body[0].offersCount).toBe(1);
+
+    fake.streams = [
+      {
+        ...fake.streams[0],
+        offers: [
+          { id: 2661, stream_id: 1707, offer_id: 18002, state: 'active', share: 50 },
+          { id: 2665, stream_id: 1707, offer_id: 18004, state: 'active', share: 50 },
+        ],
+      },
+    ];
+    await request(app.getHttpServer()).post('/api/campaigns/936/fetch').expect(201);
+    await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(201);
+
+    const revived = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(
+      revived.body.streams[0].offers.map((offer: { offerId: number; removed: boolean }) => [
+        offer.offerId,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [18002, false],
+      [18004, false],
+    ]);
+    const revivedList = await request(app.getHttpServer()).get('/api/campaigns').expect(200);
+    expect(revivedList.body[0].offersCount).toBe(2);
+  });
+
+  it('drops pending edits of an offer removed in Keitaro instead of resurrecting it', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 70 })
+      .expect(200);
+
+    const [, secondOffer] = fake.streams[0].offers ?? [];
+    fake.streams = [{ ...fake.streams[0], offers: [secondOffer] }];
+    await request(app.getHttpServer()).post('/api/campaigns/936/fetch').expect(201);
+    await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(201);
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(
+      detail.body.streams[0].offers.map((offer: { offerId: number; removed: boolean }) => [
+        offer.offerId,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [18002, true],
+      [18004, false],
+    ]);
+    expect(detail.body.changes).not.toContainEqual(
+      expect.objectContaining({ entityKey: '1707:18002', field: 'share' }),
+    );
+
+    await request(app.getHttpServer())
+      .patch('/api/campaigns/936')
+      .send({ name: 'Kentaro edit' })
+      .expect(200);
+    await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(201);
+    expect(fake.updates.campaigns).toEqual([{ id: 936, body: { name: 'Kentaro edit' } }]);
+    expect(fake.updates.streams).toEqual([
+      {
+        id: 1707,
+        body: {
+          offers: [{ offer_id: 18004, share: 30, state: 'active' }],
+        },
+      },
+    ]);
+  });
+
+  it('toggles a local offer fix without changing shares', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+
+    const before = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(before.body.streams[0].offers.map((offer: { fixed: boolean }) => offer.fixed)).toEqual([
+      false,
+      false,
+    ]);
+
+    const fixed = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: true })
+      .expect(200);
+    expect(
+      fixed.body.streams[0].offers.map((offer: { offerId: number; share: number; fixed: boolean }) => [
+        offer.offerId,
+        offer.share,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [18002, 50, true],
+      [18004, 50, false],
+    ]);
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: true })
+      .expect(200);
+
+    const bad = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: 'yes' })
+      .expect(422);
+    expect(bad.body.code).toBe('invalid_field');
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/999999/fixed')
+      .send({ fixed: true })
+      .expect(404);
+
+    const blocked = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(422);
+    expect(blocked.body.code).toBe('share_split_impossible');
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: false })
+      .expect(200);
+    await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(200);
+    const zero = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18004/fixed')
+      .send({ fixed: true })
+      .expect(422);
+    expect(zero.body.code).toBe('invalid_field');
+  });
+
+  it('redistributes movable offers when offers are added around a fixed one', async () => {
+    ensureOffers(18003, 18005);
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+
+    const added = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18003')
+      .send({ state: 'active' })
+      .expect(200);
+    expect(
+      added.body.streams[0].offers.map((offer: { offerId: number; share: number }) => [
+        offer.offerId,
+        offer.share,
+      ]),
+    ).toEqual([
+      [18002, 34],
+      [18003, 33],
+      [18004, 33],
+    ]);
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18003/fixed')
+      .send({ fixed: true })
+      .expect(200);
+
+    const fourth = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18005')
+      .send({ state: 'active' })
+      .expect(200);
+    expect(
+      fourth.body.streams[0].offers.map((offer: { offerId: number; share: number }) => [
+        offer.offerId,
+        offer.share,
+      ]),
+    ).toEqual([
+      [18002, 23],
+      [18003, 33],
+      [18004, 22],
+      [18005, 22],
+    ]);
+  });
+
+  it('fixes a manually entered share and redistributes after unfixing', async () => {
+    ensureOffers(18003);
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18003')
+      .send({ state: 'active' })
+      .expect(200);
+
+    const manual = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 50 })
+      .expect(200);
+    expect(
+      manual.body.streams[0].offers.map((offer: { share: number; fixed: boolean }) => [
+        offer.share,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [50, true],
+      [25, false],
+      [25, false],
+    ]);
+
+    const unfixed = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: false })
+      .expect(200);
+    expect(unfixed.body.streams[0].offers.map((offer: { share: number }) => offer.share)).toEqual([
+      34, 33, 33,
+    ]);
+  });
+
+  it('re-adds an offer after it was deleted from Keitaro by push', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(200);
+    await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(201);
+    expect(fake.streams[0].offers?.map((offer) => offer.offer_id)).toEqual([18002]);
+
+    const added = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18004/removed')
+      .send({ removed: false })
+      .expect(200);
+    expect(
+      added.body.streams[0].offers.map((offer: { offerId: number; share: number; removed: boolean }) => [
+        offer.offerId,
+        offer.share,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [18002, 50, false],
+      [18004, 50, false],
+    ]);
+
+    await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(201);
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(
+      detail.body.streams[0].offers.map((offer: { offerId: number; share: number }) => [
+        offer.offerId,
+        offer.share,
+      ]),
+    ).toEqual([
+      [18002, 50],
+      [18004, 50],
+    ]);
+    expect(fake.streams[0].offers?.map((offer) => offer.offer_id)).toEqual([18002, 18004]);
+  });
+
+  it('keeps a fixed share when another offer is removed', async () => {
+    ensureOffers(18003);
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18003')
+      .send({ state: 'active' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: true })
+      .expect(200);
+
+    const removed = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18003')
+      .expect(200);
+    expect(
+      removed.body.streams[0].offers.map((offer: { offerId: number; share: number; removed: boolean }) => [
+        offer.offerId,
+        offer.share,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [18002, 34, false],
+      [18003, 33, true],
+      [18004, 66, false],
+    ]);
+  });
+
+  it('restores a pending removal on discard', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(200);
+
+    const discarded = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/draft')
+      .expect(200);
+    expect(discarded.body.changes).toEqual([]);
+    expect(
+      discarded.body.streams[0].offers.map((offer: { offerId: number; share: number; removed: boolean }) => [
+        offer.offerId,
+        offer.share,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [18002, 50, false],
+      [18004, 50, false],
+    ]);
+  });
+
+  it('rejects a zero share input', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    const rejected = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18004')
+      .send({ share: 0 })
+      .expect(422);
+    expect(rejected.body.code).toBe('invalid_field');
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(
+      detail.body.streams[0].offers.map((offer: { offerId: number; share: number; removed: boolean }) => [
+        offer.offerId,
+        offer.share,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [18002, 50, false],
+      [18004, 50, false],
+    ]);
+  });
+
+  it('keeps a removed offer removed on a repeated delete', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+
+    const first = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(200);
+    expect(
+      first.body.streams[0].offers.map((offer: { share: number; removed: boolean }) => [
+        offer.share,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [100, false],
+      [50, true],
+    ]);
+
+    const second = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(200);
+    expect(
+      second.body.streams[0].offers.map((offer: { share: number; removed: boolean }) => [
+        offer.share,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [100, false],
+      [50, true],
+    ]);
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(
+      detail.body.streams[0].offers.map((offer: { offerId: number; share: number; removed: boolean }) => [
+        offer.offerId,
+        offer.share,
+        offer.removed,
+      ]),
+    ).toEqual([
+      [18002, 100, false],
+      [18004, 50, true],
+    ]);
+  });
+
+  it('rejects the removal that cannot keep the sum at 100', async () => {
+    ensureOffers(18003);
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18003')
+      .send({ state: 'active' })
+      .expect(200);
+    for (const offerId of [18002, 18003, 18004]) {
+      await request(app.getHttpServer())
+        .put(`/api/campaigns/936/streams/1707/offers/${offerId}/fixed`)
+        .send({ fixed: true })
+        .expect(200);
+    }
+
+    const blocked = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18003')
+      .expect(422);
+    expect(blocked.body.code).toBe('share_split_impossible');
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(detail.body.streams[0].offers.map((offer: { share: number }) => offer.share)).toEqual([
+      34, 33, 33,
+    ]);
+  });
+
+  it('returns a removed offer as movable and clears a stale fix', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18004/fixed')
+      .send({ fixed: true })
+      .expect(200);
+    await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(200);
+
+    const returned = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18004/removed')
+      .send({ removed: false })
+      .expect(200);
+    expect(
+      returned.body.streams[0].offers.map((offer: { offerId: number; share: number; fixed: boolean }) => [
+        offer.offerId,
+        offer.share,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [18002, 50, false],
+      [18004, 50, false],
+    ]);
+  });
+
+  it('ignores an unchanged share input and keeps state edits outside the split', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+
+    const unchanged = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 50 })
+      .expect(200);
+    expect(
+      unchanged.body.streams[0].offers.map((offer: { share: number; fixed: boolean }) => [
+        offer.share,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [50, false],
+      [50, false],
+    ]);
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: true })
+      .expect(200);
+    const disabled = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ state: 'disabled' })
+      .expect(200);
+    expect(disabled.body.streams[0].offers[0]).toMatchObject({
+      share: 50,
+      fixed: true,
+      state: 'disabled',
+    });
+    expect(disabled.body.streams[0].offers[1].share).toBe(50);
+  });
+
+  it('pushes pending shares, keeps the local fix and excludes it from the count', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 70 })
+      .expect(200);
+
+    const pushed = await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(201);
+    expect(pushed.body).toEqual({ pushed: true, changes: 2 });
+    expect(fake.updates.streams).toEqual([
+      {
+        id: 1707,
+        body: {
+          offers: [
+            { offer_id: 18002, share: 70, state: 'active' },
+            { offer_id: 18004, share: 30, state: 'active' },
+          ],
+        },
+      },
+    ]);
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(detail.body.changes).toEqual([]);
+    expect(
+      detail.body.streams[0].offers.map((offer: { share: number; fixed: boolean }) => [
+        offer.share,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [70, true],
+      [30, false],
+    ]);
+  });
+
+  it('rejects a fix-only push before touching Keitaro', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: true })
+      .expect(200);
+
+    fake.campaign = { ...fake.campaign, name: 'changed elsewhere' };
+    const pushed = await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(400);
+    expect(pushed.body.code).toBe('no_changes');
+    expect(fake.updates.campaigns).toEqual([]);
+    expect(fake.updates.streams).toEqual([]);
+
+    const list = await request(app.getHttpServer()).get('/api/campaigns').expect(200);
+    expect(list.body[0].changesCount).toBe(0);
+  });
+
+  it('keeps fixes across discard and prunes fixes of discarded draft offers', async () => {
+    ensureOffers(18003);
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: true })
+      .expect(200);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18003')
+      .send({ state: 'active' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18003/fixed')
+      .send({ fixed: true })
+      .expect(200);
+
+    const discarded = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/draft')
+      .expect(200);
+    expect(discarded.body.changes).toEqual([]);
+    expect(
+      discarded.body.streams[0].offers.map((offer: { offerId: number; fixed: boolean }) => [
+        offer.offerId,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [18002, true],
+      [18004, false],
+    ]);
+
+    const readded = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18003')
+      .send({ state: 'active' })
+      .expect(200);
+    expect(
+      readded.body.streams[0].offers.map((offer: { offerId: number; fixed: boolean }) => [
+        offer.offerId,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [18002, true],
+      [18003, false],
+      [18004, false],
+    ]);
+
+    const dataSource = app.get(DataSource);
+    const fixedRows = (await dataSource.query(
+      `SELECT entity_key FROM campaign_changes
+       WHERE campaign_id = 936 AND field = '@fixed' ORDER BY entity_key`,
+    )) as { entity_key: string }[];
+    expect(fixedRows.map((row) => row.entity_key)).toEqual(['1707:18002']);
+  });
+
+  it('keeps offers intact across repeated pushes that renumber Keitaro link ids', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 70 })
+      .expect(200);
+    await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(201);
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 60 })
+      .expect(200);
+    await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(201);
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(
+      detail.body.streams[0].offers.map((offer: { offerId: number; share: number }) => [
+        offer.offerId,
+        offer.share,
+      ]),
+    ).toEqual([
+      [18002, 60],
+      [18004, 40],
+    ]);
+  });
+
+  it('restores a dormant fix when the offer returns to Keitaro', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18004/fixed')
+      .send({ fixed: true })
+      .expect(200);
+
+    const [firstOffer, secondOffer] = fake.streams[0].offers ?? [];
+    fake.streams = [{ ...fake.streams[0], offers: [firstOffer] }];
+    await request(app.getHttpServer()).post('/api/campaigns/936/fetch').expect(201);
+    await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(201);
+
+    fake.streams = [{ ...fake.streams[0], offers: [firstOffer, secondOffer] }];
+    await request(app.getHttpServer()).post('/api/campaigns/936/fetch').expect(201);
+    await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(201);
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    expect(
+      detail.body.streams[0].offers.map((offer: { offerId: number; fixed: boolean }) => [
+        offer.offerId,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [18002, false],
+      [18004, true],
+    ]);
+  });
+
+  it('rejects reverting a share or a local field', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 70 })
+      .expect(200);
+
+    const shareRevert = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/draft/field')
+      .query({ entityType: 'stream_offer', entityKey: '1707:18002', field: 'share' })
+      .expect(422);
+    expect(shareRevert.body.code).toBe('invalid_field');
+
+    const localRevert = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/draft/field')
+      .query({ entityType: 'stream_offer', entityKey: '1707:18002', field: '@fixed' })
+      .expect(422);
+    expect(localRevert.body.code).toBe('invalid_field');
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ state: 'disabled' })
+      .expect(200);
+    const stateRevert = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/draft/field')
+      .query({ entityType: 'stream_offer', entityKey: '1707:18002', field: 'state' })
+      .expect(200);
+    expect(stateRevert.body.streams[0].offers[0].state).toBe('active');
+  });
+
   it('stages and applies removal of a campaign deleted in Keitaro', async () => {
     await request(app.getHttpServer()).post('/api/fetch').expect(201);
 
@@ -293,14 +955,35 @@ describe('Campaigns (e2e)', () => {
       .put('/api/campaigns/936/streams/1707/offers/18002')
       .send({ share: 70 })
       .expect(200);
-    expect(shareChanged.body.streams[0].offers.map((offer: { share: number }) => offer.share)).toEqual([
-      70, 50,
+    expect(
+      shareChanged.body.streams[0].offers.map((offer: { share: number; fixed: boolean }) => [
+        offer.share,
+        offer.fixed,
+      ]),
+    ).toEqual([
+      [70, true],
+      [30, false],
+    ]);
+
+    const blocked = await request(app.getHttpServer())
+      .delete('/api/campaigns/936/streams/1707/offers/18004')
+      .expect(422);
+    expect(blocked.body.code).toBe('share_split_impossible');
+
+    const unfixed = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: false })
+      .expect(200);
+    expect(unfixed.body.streams[0].offers.map((offer: { share: number }) => offer.share)).toEqual([
+      50, 50,
     ]);
 
     const removed = await request(app.getHttpServer())
       .delete('/api/campaigns/936/streams/1707/offers/18004')
       .expect(200);
-    expect(removed.body.streams[0].offers[1].share).toBe(0);
+    expect(removed.body.streams[0].offers.map((offer: { share: number }) => offer.share)).toEqual([
+      100, 50,
+    ]);
 
     const pushed = await request(app.getHttpServer())
       .post('/api/campaigns/936/push')
@@ -312,10 +995,7 @@ describe('Campaigns (e2e)', () => {
         id: 1707,
         body: {
           name: 'Офферы DE',
-          offers: [
-            { offer_id: 18002, share: 70, state: 'active' },
-            { offer_id: 18004, share: 0, state: 'active' },
-          ],
+          offers: [{ offer_id: 18002, share: 100, state: 'active' }],
         },
       },
     ]);
@@ -324,13 +1004,14 @@ describe('Campaigns (e2e)', () => {
     expect(detail.body.campaign.name).toBe('Kentaro edit');
     expect(detail.body.changes).toEqual([]);
     expect(
-      detail.body.streams[0].offers.map((offer: { offerId: number; share: number }) => [
+      detail.body.streams[0].offers.map((offer: { offerId: number; share: number; removed: boolean }) => [
         offer.offerId,
         offer.share,
+        offer.removed,
       ]),
     ).toEqual([
-      [18002, 70],
-      [18004, 0],
+      [18002, 100, false],
+      [18004, 50, true],
     ]);
 
     await request(app.getHttpServer()).post('/api/campaigns/936/push').expect(400);
@@ -391,7 +1072,7 @@ describe('Campaigns (e2e)', () => {
 
     const unknownOffer = await request(app.getHttpServer())
       .put('/api/campaigns/936/streams/1707/offers/999999')
-      .send({ share: 10 })
+      .send({ state: 'active' })
       .expect(422);
     expect(unknownOffer.body.code).toBe('unknown_offer');
 

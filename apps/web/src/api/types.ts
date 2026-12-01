@@ -31,6 +31,8 @@ export interface OfferLine {
   payoutValue: number | null;
   payoutCurrency: string | null;
   country: string[] | null;
+  fixed: boolean;
+  removed: boolean;
 }
 
 export interface Stream {

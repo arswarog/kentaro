@@ -4,12 +4,16 @@ import { CampaignChangeEntity } from '../db/entities/campaign-change.entity.js';
 import { CampaignSnapshotEntity } from '../db/entities/campaign-snapshot.entity.js';
 import { CampaignEntity } from '../db/entities/campaign.entity.js';
 import { OfferEntity } from '../db/entities/offer.entity.js';
-import { StreamOfferEntity } from '../db/entities/stream-offer.entity.js';
 import { StreamEntity } from '../db/entities/stream.entity.js';
 import type { KeitaroOffer } from '../keitaro/keitaro.types.js';
 import type { CampaignDto, CampaignSummaryDto, StreamDto } from './campaign.dto.js';
 import type { CampaignShape, CampaignTree, StreamOfferRef, StreamShape } from './campaign-tree.js';
-import type { CampaignChange, ChangeEntityType } from './draft.js';
+import {
+  OFFER_FIXED_FIELD,
+  OFFER_REMOVED_FIELD,
+  type CampaignChange,
+  type ChangeEntityType,
+} from './draft.js';
 
 interface CampaignRow {
   id: number;
@@ -152,10 +156,11 @@ export class CampaignsStore {
                WHERE s.campaign_id = c.id AND s.removed_at IS NULL) AS streams_count,
              (SELECT COUNT(*) FROM stream_offers so
                JOIN streams s ON s.id = so.stream_id
-               WHERE s.campaign_id = c.id AND s.removed_at IS NULL) AS offers_count,
+               WHERE s.campaign_id = c.id AND s.removed_at IS NULL
+                 AND so.removed_at IS NULL) AS offers_count,
              snap.fetched_at AS remote_fetched_at,
              (SELECT COUNT(*) FROM campaign_changes ch
-               WHERE ch.campaign_id = c.id) AS changes_count
+               WHERE ch.campaign_id = c.id AND ch.field NOT LIKE '@%') AS changes_count
       FROM campaigns c
       LEFT JOIN campaign_snapshots snap ON snap.campaign_id = c.id
       ORDER BY c.remote_updated_at DESC, c.id DESC
@@ -183,8 +188,11 @@ export class CampaignsStore {
     }));
   }
 
-  async loadCampaign(campaignId: number): Promise<CampaignDto | null> {
-    const rows = (await this.dataSource.query(
+  async loadCampaign(
+    campaignId: number,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<CampaignDto | null> {
+    const rows = (await manager.query(
       `SELECT ${CAMPAIGN_COLUMNS} FROM campaigns WHERE id = ?`,
       [campaignId],
     )) as CampaignRow[];
@@ -201,7 +209,7 @@ export class CampaignsStore {
               so.offer_id, so.share, so.state AS offer_state,
               o.name AS offer_name, o.payout_value, o.payout_currency, o.country
        FROM streams s
-       LEFT JOIN stream_offers so ON so.stream_id = s.id
+       LEFT JOIN stream_offers so ON so.stream_id = s.id AND so.removed_at IS NULL
        LEFT JOIN offers o ON o.id = so.offer_id
        WHERE s.campaign_id = ? AND s.removed_at IS NULL
        ORDER BY s.position, s.id, so.share DESC, so.offer_id`,
@@ -235,6 +243,8 @@ export class CampaignsStore {
           payoutValue: row.payout_value,
           payoutCurrency: row.payout_currency,
           country: row.country === null ? null : (JSON.parse(row.country) as string[]),
+          fixed: false,
+          removed: false,
         });
       }
     }
@@ -262,7 +272,7 @@ export class CampaignsStore {
       `SELECT so.id, so.stream_id, so.offer_id, so.share, so.state
        FROM stream_offers so
        JOIN streams s ON s.id = so.stream_id
-       WHERE s.campaign_id = ? AND s.removed_at IS NULL
+       WHERE s.campaign_id = ? AND s.removed_at IS NULL AND so.removed_at IS NULL
        ORDER BY so.offer_id, so.id`,
       [campaignId],
     )) as OfferRefRow[];
@@ -418,14 +428,13 @@ export class CampaignsStore {
     }
 
     const streamRepository = manager.getRepository(StreamEntity);
-    const streamOfferRepository = manager.getRepository(StreamOfferEntity);
     const existingStreams = await streamRepository.find({ where: { campaignId: campaign.id } });
-    const incomingIds = new Set(tree.streams.map((stream) => stream.id));
+    const incomingStreamIds = new Set(tree.streams.map((stream) => stream.id));
 
     for (const stream of existingStreams) {
-      if (incomingIds.has(stream.id)) continue;
+      if (incomingStreamIds.has(stream.id)) continue;
       await streamRepository.update({ id: stream.id }, { removedAt: now });
-      await streamOfferRepository.delete({ streamId: stream.id });
+      await this.markMissingStreamOffers(manager, campaign.id, stream.id, [], now);
     }
 
     for (const stream of tree.streams) {
@@ -443,18 +452,55 @@ export class CampaignsStore {
         syncedAt: now,
         removedAt: null,
       });
-      await streamOfferRepository.delete({ streamId: stream.id });
-      if (stream.offers.length > 0) {
-        await streamOfferRepository.insert(
-          stream.offers.map((offer) => ({
-            id: offer.id,
-            streamId: stream.id,
-            offerId: offer.offerId,
-            share: offer.share,
-            state: offer.state,
-          })),
+      for (const offer of stream.offers) {
+        await manager.query(
+          `INSERT INTO stream_offers (stream_id, offer_id, share, state, removed_at)
+           VALUES (?, ?, ?, ?, NULL)
+           ON CONFLICT(stream_id, offer_id) DO UPDATE SET
+             share = excluded.share, state = excluded.state, removed_at = NULL`,
+          [stream.id, offer.offerId, offer.share, offer.state],
         );
       }
+      await this.markMissingStreamOffers(
+        manager,
+        campaign.id,
+        stream.id,
+        stream.offers.map((offer) => offer.offerId),
+        now,
+      );
+    }
+  }
+
+  /** Marks offers that disappeared from a stream and drops their pending edits. */
+  private async markMissingStreamOffers(
+    manager: EntityManager,
+    campaignId: number,
+    streamId: number,
+    keepOfferIds: number[],
+    now: string,
+  ): Promise<void> {
+    const keepClause =
+      keepOfferIds.length > 0 ? `AND offer_id NOT IN (${keepOfferIds.map(() => '?').join(', ')})` : '';
+    const rows = (await manager.query(
+      `SELECT offer_id FROM stream_offers
+       WHERE stream_id = ? AND removed_at IS NULL ${keepClause}`,
+      keepOfferIds.length > 0 ? [streamId, ...keepOfferIds] : [streamId],
+    )) as { offer_id: number }[];
+    if (rows.length === 0) return;
+
+    const removedIds = rows.map((row) => row.offer_id);
+    await manager.query(
+      `UPDATE stream_offers SET removed_at = ?
+       WHERE stream_id = ? AND offer_id IN (${removedIds.map(() => '?').join(', ')})`,
+      [now, streamId, ...removedIds],
+    );
+    for (const offerId of removedIds) {
+      await manager.query(
+        `DELETE FROM campaign_changes
+         WHERE campaign_id = ? AND entity_type = 'stream_offer' AND entity_key = ?
+           AND field NOT LIKE '@%'`,
+        [campaignId, `${streamId}:${offerId}`],
+      );
     }
   }
 
@@ -477,9 +523,76 @@ export class CampaignsStore {
       [now, campaignId],
     );
     await manager.query(
-      `DELETE FROM stream_offers WHERE stream_id IN (SELECT id FROM streams WHERE campaign_id = ?)`,
+      `UPDATE stream_offers SET removed_at = ?
+       WHERE stream_id IN (SELECT id FROM streams WHERE campaign_id = ?) AND removed_at IS NULL`,
+      [now, campaignId],
+    );
+    await manager.query(
+      `DELETE FROM campaign_changes WHERE campaign_id = ? AND field NOT LIKE '@%'`,
       [campaignId],
     );
+  }
+
+  /** Local fixed keys as "<streamId>:<offerId>" for a campaign. */
+  async loadFixedKeys(
+    campaignId: number,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<Set<string>> {
+    const rows = (await manager.query(
+      `SELECT entity_key FROM campaign_changes
+       WHERE campaign_id = ? AND entity_type = 'stream_offer' AND field = ?`,
+      [campaignId, OFFER_FIXED_FIELD],
+    )) as { entity_key: string }[];
+    return new Set(rows.map((row) => row.entity_key));
+  }
+
+  /** Offers marked removed in the draft, as "<streamId>:<offerId>". */
+  async loadRemovedKeys(
+    campaignId: number,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<Set<string>> {
+    const rows = (await manager.query(
+      `SELECT entity_key FROM campaign_changes
+       WHERE campaign_id = ? AND entity_type = 'stream_offer' AND field = ? AND value_json = 'true'`,
+      [campaignId, OFFER_REMOVED_FIELD],
+    )) as { entity_key: string }[];
+    return new Set(rows.map((row) => row.entity_key));
+  }
+
+  /** Soft-deleted offers of active streams; shown as removed with a return action. */
+  async loadSoftDeletedOffers(
+    campaignId: number,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<{ streamId: number; offerId: number; share: number; state: string }[]> {
+    const rows = (await manager.query(
+      `SELECT so.stream_id, so.offer_id, so.share, so.state
+       FROM stream_offers so
+       JOIN streams s ON s.id = so.stream_id
+       WHERE s.campaign_id = ? AND s.removed_at IS NULL AND so.removed_at IS NOT NULL
+       ORDER BY so.stream_id, so.offer_id`,
+      [campaignId],
+    )) as { stream_id: number; offer_id: number; share: number; state: string }[];
+    return rows.map((row) => ({
+      streamId: row.stream_id,
+      offerId: row.offer_id,
+      share: row.share,
+      state: row.state,
+    }));
+  }
+
+  /** Any stored offer row, including soft-deleted ones. */
+  async findStreamOffer(
+    streamId: number,
+    offerId: number,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<{ share: number; state: string; removedAt: string | null } | null> {
+    const rows = (await manager.query(
+      `SELECT share, state, removed_at FROM stream_offers WHERE stream_id = ? AND offer_id = ?`,
+      [streamId, offerId],
+    )) as { share: number; state: string; removed_at: string | null }[];
+    const row = rows[0];
+    if (!row) return null;
+    return { share: row.share, state: row.state, removedAt: row.removed_at };
   }
 
   async listChanges(
@@ -542,8 +655,27 @@ export class CampaignsStore {
       .delete({ campaignId, entityType, entityKey, field });
   }
 
-  async deleteChanges(manager: EntityManager, campaignId: number): Promise<void> {
-    await manager.getRepository(CampaignChangeEntity).delete({ campaignId });
+  async deletePendingChanges(manager: EntityManager, campaignId: number): Promise<void> {
+    await manager.query(
+      `DELETE FROM campaign_changes WHERE campaign_id = ? AND field NOT LIKE '@%'`,
+      [campaignId],
+    );
+  }
+
+  /** Drops local-only rows whose offer no longer exists in the mirror at all. */
+  async pruneOrphanLocalChanges(manager: EntityManager, campaignId: number): Promise<void> {
+    await manager.query(
+      `DELETE FROM campaign_changes
+       WHERE campaign_id = ? AND entity_type = 'stream_offer' AND field LIKE '@%'
+         AND NOT EXISTS (
+           SELECT 1 FROM stream_offers so
+           JOIN streams s ON s.id = so.stream_id
+           WHERE s.campaign_id = ?
+             AND s.id = CAST(substr(entity_key, 1, instr(entity_key, ':') - 1) AS INTEGER)
+             AND so.offer_id = CAST(substr(entity_key, instr(entity_key, ':') + 1) AS INTEGER)
+         )`,
+      [campaignId, campaignId],
+    );
   }
 
   async searchOffers(query: string, limit = 50): Promise<OfferCatalogRow[]> {

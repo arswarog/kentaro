@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { CampaignTree } from './campaign-tree.js';
-import { applyChanges, readAlias, readShare, readState } from './draft.js';
+import {
+  applyChanges,
+  isLocalField,
+  readAlias,
+  readShare,
+  readState,
+} from './draft.js';
 
 const base: CampaignTree = {
   campaign: {
@@ -81,6 +87,22 @@ describe('applyChanges', () => {
     ]);
     expect(merged.streams).toHaveLength(1);
     expect(merged.streams[0].name).toBe('ываыва');
+  });
+
+  it('never turns a local-only field into an offer', () => {
+    const merged = applyChanges(base, [
+      { entityType: 'stream_offer', entityKey: '1707:18003', field: '@fixed', value: true, updatedAt: 't' },
+    ]);
+    expect(merged.streams[0].offers).toHaveLength(2);
+    expect(merged.streams[0].offers.map((offer) => offer.offerId)).toEqual([18002, 18004]);
+  });
+});
+
+describe('local field marker', () => {
+  it('detects local-only fields by the @ prefix', () => {
+    expect(isLocalField('@fixed')).toBe(true);
+    expect(isLocalField('share')).toBe(false);
+    expect(isLocalField('state')).toBe(false);
   });
 });
 

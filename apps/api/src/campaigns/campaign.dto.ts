@@ -9,6 +9,10 @@ export interface OfferLineDto {
   payoutValue: number | null;
   payoutCurrency: string | null;
   country: string[] | null;
+  /** Local-only: the share is excluded from redistribution. */
+  fixed: boolean;
+  /** Removed from distribution and from Keitaro on push; the row stays locally. */
+  removed: boolean;
 }
 
 export interface StreamDto extends Omit<StreamShape, 'offers'> {

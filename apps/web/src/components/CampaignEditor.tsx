@@ -16,6 +16,8 @@ interface Props {
   onCampaign: (patch: CampaignPatch) => void;
   onStream: (streamId: number, patch: StreamPatch) => void;
   onOffer: (streamId: number, offerId: number, patch: OfferPatch) => void;
+  onOfferFixed: (streamId: number, offerId: number, fixed: boolean) => void;
+  onOfferRemoved: (streamId: number, offerId: number, removed: boolean) => void;
   onRemoveOffer: (streamId: number, offerId: number) => void;
   onAddOffer: (streamId: number, offerId: number) => void;
   onRevert: (change: CampaignChange) => void;
@@ -62,6 +64,8 @@ export function CampaignEditor({
   onCampaign,
   onStream,
   onOffer,
+  onOfferFixed,
+  onOfferRemoved,
   onRemoveOffer,
   onAddOffer,
   onRevert,
@@ -154,6 +158,8 @@ export function CampaignEditor({
           disabled={disabled}
           changeFor={changeFor}
           onOffer={onOffer}
+          onOfferFixed={onOfferFixed}
+          onOfferRemoved={onOfferRemoved}
           onRemoveOffer={onRemoveOffer}
           onAddOffer={onAddOffer}
           onRevert={onRevert}
@@ -170,6 +176,8 @@ interface StreamEditorProps {
   disabled: boolean;
   changeFor: (entityType: string, entityKey: string, field: string) => CampaignChange | undefined;
   onOffer: (streamId: number, offerId: number, patch: OfferPatch) => void;
+  onOfferFixed: (streamId: number, offerId: number, fixed: boolean) => void;
+  onOfferRemoved: (streamId: number, offerId: number, removed: boolean) => void;
   onRemoveOffer: (streamId: number, offerId: number) => void;
   onAddOffer: (streamId: number, offerId: number) => void;
   onRevert: (change: CampaignChange) => void;
@@ -182,6 +190,8 @@ function StreamEditor({
   disabled,
   changeFor,
   onOffer,
+  onOfferFixed,
+  onOfferRemoved,
   onRemoveOffer,
   onAddOffer,
   onRevert,
@@ -248,6 +258,7 @@ function StreamEditor({
           <tr>
             <th>Оффер</th>
             <th>Доля, %</th>
+            <th>Фикс.</th>
             <th>Состояние</th>
             <th />
           </tr>
@@ -264,67 +275,105 @@ function StreamEditor({
                   <span className="muted"> #{offer.offerId}</span>
                 </td>
                 <td>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    defaultValue={offer.share}
-                    disabled={disabled}
-                    className="input--narrow"
-                    onBlur={(event) => {
-                      const raw = event.target.value.trim();
-                      if (raw === '') return;
-                      const share = Number(raw);
-                      if (Number.isInteger(share) && share !== offer.share) {
-                        onOffer(stream.id, offer.offerId, { share });
-                      }
-                    }}
-                  />
-                  {shareChange && (
-                    <button
-                      type="button"
-                      className="field__revert"
-                      title="Отменить правку доли"
-                      onClick={() => onRevert(shareChange)}
-                    >
-                      ↺
-                    </button>
+                  {offer.removed ? (
+                    <span className="muted">{offer.share}</span>
+                  ) : (
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      defaultValue={offer.share}
+                      disabled={disabled}
+                      className="input--narrow"
+                      onBlur={(event) => {
+                        const raw = event.target.value.trim();
+                        const share = Number(raw);
+                        if (raw === '' || !Number.isInteger(share) || share < 1 || share > 100) {
+                          event.target.value = String(offer.share);
+                          return;
+                        }
+                        if (share !== offer.share) {
+                          onOffer(stream.id, offer.offerId, { share });
+                        }
+                      }}
+                    />
                   )}
                 </td>
                 <td>
-                  <select
-                    defaultValue={offer.state}
-                    disabled={disabled}
-                    onChange={(event) =>
-                      onOffer(stream.id, offer.offerId, {
-                        state: event.target.value as 'active' | 'disabled',
-                      })
-                    }
-                  >
-                    <option value="active">active</option>
-                    <option value="disabled">disabled</option>
-                  </select>
-                  {stateChange && (
-                    <button
-                      type="button"
-                      className="field__revert"
-                      title="Отменить правку состояния"
-                      onClick={() => onRevert(stateChange)}
-                    >
-                      ↺
-                    </button>
+                  {offer.removed ? (
+                    <span className="muted" title="Удалён из КТ при отправке; можно вернуть">
+                      убран
+                    </span>
+                  ) : offer.share === 0 ? (
+                    <span className="muted" title="Ввод доли > 0 включит оффер в распределение">
+                      без доли
+                    </span>
+                  ) : (
+                    <>
+                      <input
+                        type="checkbox"
+                        checked={offer.fixed}
+                        disabled={disabled}
+                        title="Зафиксировать текущую долю"
+                        onChange={(event) =>
+                          onOfferFixed(stream.id, offer.offerId, event.target.checked)
+                        }
+                      />
+                    </>
                   )}
                 </td>
                 <td>
-                  <button
-                    type="button"
-                    className="btn btn--tiny"
-                    disabled={disabled || offer.share === 0}
-                    title="Доля станет 0, оффер останется в потоке"
-                    onClick={() => onRemoveOffer(stream.id, offer.offerId)}
-                  >
-                    убрать
-                  </button>
+                  {offer.removed ? (
+                    <span className={`badge badge--${offer.state}`}>{offer.state}</span>
+                  ) : (
+                    <>
+                      <select
+                        defaultValue={offer.state}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          onOffer(stream.id, offer.offerId, {
+                            state: event.target.value as 'active' | 'disabled',
+                          })
+                        }
+                      >
+                        <option value="active">active</option>
+                        <option value="disabled">disabled</option>
+                      </select>
+                      {stateChange && (
+                        <button
+                          type="button"
+                          className="field__revert"
+                          title="Отменить правку состояния"
+                          onClick={() => onRevert(stateChange)}
+                        >
+                          ↺
+                        </button>
+                      )}
+                    </>
+                  )}
+                </td>
+                <td>
+                  {offer.removed ? (
+                    <button
+                      type="button"
+                      className="btn btn--tiny"
+                      disabled={disabled}
+                      title="Вернуть оффер в поток; фиксация сбрасывается"
+                      onClick={() => onOfferRemoved(stream.id, offer.offerId, false)}
+                    >
+                      вернуть
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn--tiny"
+                      disabled={disabled}
+                      title="Убрать оффер: доля сохранится, при push оффер удалится из КТ"
+                      onClick={() => onRemoveOffer(stream.id, offer.offerId)}
+                    >
+                      убрать
+                    </button>
+                  )}
                 </td>
               </tr>
             );

@@ -19,6 +19,7 @@ import type {
 } from './campaign.dto.js';
 import { CampaignsQuery } from './campaigns.query.js';
 import { DraftService } from './draft.service.js';
+import { readFixed, readRemoved } from './draft.js';
 import { FetchService } from './fetch.service.js';
 import { PullService } from './pull.service.js';
 import { PushService } from './push.service.js';
@@ -94,6 +95,36 @@ export class CampaignsController {
       this.positiveId(rawStreamId, 'invalid_stream_id'),
       this.positiveId(rawOfferId, 'invalid_offer_id'),
       body,
+    );
+  }
+
+  @Put(':id/streams/:streamId/offers/:offerId/fixed')
+  setOfferFixed(
+    @Param('id') rawId: string,
+    @Param('streamId') rawStreamId: string,
+    @Param('offerId') rawOfferId: string,
+    @Body() body: unknown,
+  ): Promise<CampaignDetailDto> {
+    return this.draftService.setOfferFixed(
+      this.positiveId(rawId, 'invalid_campaign_id'),
+      this.positiveId(rawStreamId, 'invalid_stream_id'),
+      this.positiveId(rawOfferId, 'invalid_offer_id'),
+      readFixed(body),
+    );
+  }
+
+  @Put(':id/streams/:streamId/offers/:offerId/removed')
+  setOfferRemoved(
+    @Param('id') rawId: string,
+    @Param('streamId') rawStreamId: string,
+    @Param('offerId') rawOfferId: string,
+    @Body() body: unknown,
+  ): Promise<CampaignDetailDto> {
+    return this.draftService.setOfferRemoved(
+      this.positiveId(rawId, 'invalid_campaign_id'),
+      this.positiveId(rawStreamId, 'invalid_stream_id'),
+      this.positiveId(rawOfferId, 'invalid_offer_id'),
+      readRemoved(body),
     );
   }
 
