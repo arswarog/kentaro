@@ -1,21 +1,34 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, describeError } from '../api/client.js';
-import type { CampaignDetail, RemoteCampaign } from '../api/types.js';
+import type {
+  CampaignChange,
+  CampaignDetail,
+  CampaignPatch,
+  OfferCatalogItem,
+  OfferPatch,
+  RemoteCampaign,
+  StreamPatch,
+} from '../api/types.js';
 import { Banner } from '../components/Banner.js';
+import { CampaignEditor } from '../components/CampaignEditor.js';
 import { CampaignView } from '../components/CampaignView.js';
 import { diffCampaignTree } from '../diff/tree-diff.js';
 import { formatAgo } from '../format.js';
 import { navigate } from '../router/hash-router.js';
 
 type Mode = 'local' | 'remote' | 'compare';
+type Busy = 'fetch' | 'pull' | 'push' | 'draft' | null;
 
 export function CampaignPage({ id }: { id: number }) {
   const [detail, setDetail] = useState<CampaignDetail | null>(null);
   const [remote, setRemote] = useState<RemoteCampaign | null>(null);
+  const [catalog, setCatalog] = useState<OfferCatalogItem[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<'fetch' | 'pull' | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Busy>(null);
   const [mode, setMode] = useState<Mode>('local');
   const [reloadKey, setReloadKey] = useState(0);
+  const [editorKey, setEditorKey] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -37,17 +50,47 @@ export function CampaignPage({ id }: { id: number }) {
     };
   }, [id, reloadKey]);
 
+  useEffect(() => {
+    let active = true;
+    api
+      .listOffers('')
+      .then((offers) => {
+        if (active) setCatalog(offers);
+      })
+      .catch(() => {
+        if (active) setCatalog([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const diff = useMemo(
     () => (detail && remote && !remote.removedInRemote ? diffCampaignTree(detail, remote) : null),
     [detail, remote],
   );
 
+  const runDraft = (work: () => Promise<CampaignDetail>) => {
+    setBusy('draft');
+    setNotice(null);
+    work()
+      .then((updated) => {
+        setDetail(updated);
+        setEditorKey((key) => key + 1);
+        setError(null);
+      })
+      .catch((caught: unknown) => setError(describeError(caught)))
+      .finally(() => setBusy(null));
+  };
+
   const fetchNow = async () => {
     setBusy('fetch');
+    setNotice(null);
     try {
       const report = await api.fetchOne(id);
       if (report.results.some((result) => result.status === 'pending')) setMode('compare');
       setReloadKey((key) => key + 1);
+      setEditorKey((key) => key + 1);
     } catch (caught) {
       setError(describeError(caught));
     } finally {
@@ -57,15 +100,41 @@ export function CampaignPage({ id }: { id: number }) {
 
   const pullNow = async () => {
     setBusy('pull');
+    setNotice(null);
     try {
       await api.pull(id);
       setMode('local');
       setReloadKey((key) => key + 1);
+      setEditorKey((key) => key + 1);
     } catch (caught) {
       setError(describeError(caught));
     } finally {
       setBusy(null);
     }
+  };
+
+  const pushNow = async () => {
+    setBusy('push');
+    setNotice(null);
+    try {
+      const result = await api.push(id);
+      setNotice(`Отправлено в КТ: ${result.changes} правок`);
+      setReloadKey((key) => key + 1);
+      setEditorKey((key) => key + 1);
+    } catch (caught) {
+      setError(describeError(caught));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const discardNow = () => {
+    runDraft(async () => {
+      const updated = await api.discardDraft(id);
+      setMode('local');
+      setNotice('Правки сброшены');
+      return updated;
+    });
   };
 
   const goBack = (event: { preventDefault: () => void }) => {
@@ -85,9 +154,11 @@ export function CampaignPage({ id }: { id: number }) {
   }
 
   const campaign = detail.campaign;
+  const changesCount = detail.changes.length;
   const hasRemote = remote !== null;
   const remoteRemoved = remote?.removedInRemote === true;
   const remoteCampaign = remote?.campaign ?? null;
+  const editable = campaign.removedAt === null;
 
   return (
     <>
@@ -101,6 +172,9 @@ export function CampaignPage({ id }: { id: number }) {
             <span className={`badge badge--${campaign.state}`}>{campaign.state}</span>
             {campaign.removedAt !== null && (
               <span className="badge badge--danger">удалена в КТ</span>
+            )}
+            {editable && changesCount > 0 && (
+              <span className="badge badge--warn">правок: {changesCount}</span>
             )}
             {hasRemote && !remoteRemoved && (
               <span className="badge badge--warn">есть версия из КТ</span>
@@ -119,11 +193,27 @@ export function CampaignPage({ id }: { id: number }) {
           </button>
           <button
             type="button"
-            className="btn btn--primary"
+            className="btn"
             onClick={() => void pullNow()}
             disabled={busy !== null || !hasRemote}
           >
             {busy === 'pull' ? 'Применяем…' : 'Применить из КТ'}
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => void pushNow()}
+            disabled={busy !== null || changesCount === 0}
+          >
+            {busy === 'push' ? 'Отправляем…' : 'Отправить в КТ'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={discardNow}
+            disabled={busy !== null || changesCount === 0}
+          >
+            Сбросить правки
           </button>
         </div>
       </header>
@@ -135,6 +225,13 @@ export function CampaignPage({ id }: { id: number }) {
       </p>
 
       {error && <Banner>{error}</Banner>}
+      {notice && <Banner tone="info">{notice}</Banner>}
+      {changesCount > 0 && (
+        <Banner tone="info">
+          Несохранённых правок: {changesCount}. Они хранятся на сервере и уйдут в КТ по кнопке
+          «Отправить в КТ».
+        </Banner>
+      )}
       {remoteRemoved && (
         <Banner tone="warn">
           Кампания удалена в Keitaro. «Применить из КТ» пометит её и её потоки удалёнными.
@@ -148,7 +245,7 @@ export function CampaignPage({ id }: { id: number }) {
             className={mode === 'local' ? 'tab tab--active' : 'tab'}
             onClick={() => setMode('local')}
           >
-            Наша версия
+            {editable ? 'Редактирование' : 'Наша версия'}
           </button>
           <button
             type="button"
@@ -167,14 +264,37 @@ export function CampaignPage({ id }: { id: number }) {
         </nav>
       )}
 
-      {(!diff || mode === 'local') && (
-        <CampaignView
-          title="Наша версия"
-          campaign={campaign}
-          streams={detail.streams}
-          diff={diff}
-        />
-      )}
+      {(!diff || mode === 'local') &&
+        (editable ? (
+          <CampaignEditor
+            key={editorKey}
+            detail={detail}
+            catalog={catalog}
+            disabled={busy !== null}
+            onCampaign={(patch: CampaignPatch) => runDraft(() => api.patchCampaign(id, patch))}
+            onStream={(streamId: number, patch: StreamPatch) =>
+              runDraft(() => api.patchStream(id, streamId, patch))
+            }
+            onOffer={(streamId: number, offerId: number, patch: OfferPatch) =>
+              runDraft(() => api.putOffer(id, streamId, offerId, patch))
+            }
+            onRemoveOffer={(streamId: number, offerId: number) =>
+              runDraft(() => api.removeOffer(id, streamId, offerId))
+            }
+            onAddOffer={(streamId: number, offerId: number) =>
+              runDraft(() => api.putOffer(id, streamId, offerId, { share: 0, state: 'active' }))
+            }
+            onRevert={(change: CampaignChange) => runDraft(() => api.revertField(id, change))}
+          />
+        ) : (
+          <CampaignView
+            title="Наша версия"
+            campaign={campaign}
+            streams={detail.streams}
+            diff={diff}
+          />
+        ))}
+
       {diff && mode === 'remote' && remoteCampaign && (
         <CampaignView
           title="Версия из КТ"

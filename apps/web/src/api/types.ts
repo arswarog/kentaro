@@ -64,6 +64,17 @@ export interface CampaignSummary {
   removedAt: string | null;
   sameAsRemote: boolean;
   remoteFetchedAt: string | null;
+  changesCount: number;
+}
+
+export type ChangeEntityType = 'campaign' | 'stream' | 'stream_offer';
+
+export interface CampaignChange {
+  entityType: ChangeEntityType;
+  entityKey: string;
+  field: string;
+  value: unknown;
+  updatedAt: string;
 }
 
 export interface CampaignDetail {
@@ -71,7 +82,35 @@ export interface CampaignDetail {
   streams: Stream[];
   sameAsRemote: boolean;
   remoteFetchedAt: string | null;
+  changes: CampaignChange[];
 }
+
+export interface OfferCatalogItem {
+  id: number;
+  name: string | null;
+  state: string | null;
+  payoutValue: number | null;
+  payoutCurrency: string | null;
+  country: string[];
+}
+
+export type CampaignPatch = Partial<{
+  name: string;
+  alias: string;
+  state: 'active' | 'disabled';
+  notes: string;
+}>;
+
+export type StreamPatch = Partial<{
+  name: string;
+  state: 'active' | 'disabled';
+  position: number;
+}>;
+
+export type OfferPatch = Partial<{
+  share: number;
+  state: 'active' | 'disabled';
+}>;
 
 export interface RemoteCampaign {
   fetchedAt: string;
