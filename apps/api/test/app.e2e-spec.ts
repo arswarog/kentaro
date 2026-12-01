@@ -1,8 +1,17 @@
-import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
+import { APP_CONFIG, type AppConfig } from './../src/config/app-config.js';
+
+const config: AppConfig = {
+  port: 3000,
+  corsOrigin: 'http://localhost:4200',
+  dbPath: ':memory:',
+  keitaroBaseUrl: 'https://kt.test/admin_api/v1',
+  keitaroApiKey: 'test-key',
+};
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
@@ -10,7 +19,10 @@ describe('AppController (e2e)', () => {
   beforeEach(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(APP_CONFIG)
+      .useValue(config)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api');

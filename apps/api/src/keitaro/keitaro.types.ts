@@ -1,0 +1,57 @@
+/** Wire DTOs of the Keitaro Admin API endpoints we consume. */
+
+export interface KeitaroCampaign {
+  id: number;
+  alias: string;
+  name: string;
+  type: string;
+  state: string;
+  group_id: number | null;
+  group: string | null;
+  domain_id: number | null;
+  domain: string | null;
+  traffic_source_id: number | null;
+  cost_type: string;
+  cost_value: number;
+  cost_currency: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KeitaroStreamOffer {
+  id: number;
+  stream_id: number;
+  offer_id: number;
+  state: string;
+  share: number;
+}
+
+export interface KeitaroStream {
+  id: number;
+  campaign_id: number;
+  position: number;
+  name: string;
+  state: string;
+  type: string;
+  schema: string;
+  action_type: string;
+  action_payload: string | Record<string, unknown> | null;
+  weight: number;
+  offers?: KeitaroStreamOffer[] | null;
+}
+
+export interface KeitaroOffer {
+  id: number;
+  name: string;
+  state: string;
+  payout_value: number | null;
+  payout_currency: string | null;
+  country: string[] | null;
+}
+
+export interface KeitaroTrafficSource {
+  id: number;
+  name: string;
+  state: string;
+}

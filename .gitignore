@@ -29,5 +29,6 @@ apps/web/.vite/
 !.yarn/versions
 .pnp.*
 
-# Local caches
+# Local caches and data
 .tmp/
+data/

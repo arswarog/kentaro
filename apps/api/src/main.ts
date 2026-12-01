@@ -1,17 +1,16 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
+import { APP_CONFIG, type AppConfig } from './config/app-config.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  const config = app.get<AppConfig>(APP_CONFIG);
 
   app.setGlobalPrefix('api');
-  app.enableCors({
-    origin: process.env.CORS_ORIGIN ?? 'http://localhost:4200',
-  });
+  app.enableCors({ origin: config.corsOrigin });
 
-  const port = Number(process.env.PORT ?? 3000);
-  await app.listen(port);
-  console.log(`API is running on http://localhost:${port}/api`);
+  await app.listen(config.port);
+  console.log(`API is running on http://localhost:${config.port}/api`);
 }
 
 await bootstrap();
