@@ -37,6 +37,8 @@ export function CampaignPage({ id }: { id: number }) {
       .then(async (loaded) => {
         if (!active) return;
         setDetail(loaded);
+        // Editor fields are uncontrolled: remount them only once fresh data is in state.
+        setEditorKey((key) => key + 1);
         setError(null);
         const remoteVersion = loaded.sameAsRemote ? null : await api.getRemote(id);
         if (active) setRemote(remoteVersion);
@@ -90,7 +92,6 @@ export function CampaignPage({ id }: { id: number }) {
       const report = await api.fetchOne(id);
       if (report.results.some((result) => result.status === 'pending')) setMode('compare');
       setReloadKey((key) => key + 1);
-      setEditorKey((key) => key + 1);
     } catch (caught) {
       setError(describeError(caught));
     } finally {
@@ -105,7 +106,6 @@ export function CampaignPage({ id }: { id: number }) {
       await api.pull(id);
       setMode('local');
       setReloadKey((key) => key + 1);
-      setEditorKey((key) => key + 1);
     } catch (caught) {
       setError(describeError(caught));
     } finally {
@@ -120,7 +120,6 @@ export function CampaignPage({ id }: { id: number }) {
       const result = await api.push(id);
       setNotice(`Отправлено в КТ: ${result.changes} правок`);
       setReloadKey((key) => key + 1);
-      setEditorKey((key) => key + 1);
     } catch (caught) {
       setError(describeError(caught));
     } finally {
