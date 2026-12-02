@@ -4,9 +4,11 @@ import type { CampaignSummary } from '../api/types.js';
 import { Banner } from '../components/Banner.js';
 import { CampaignTable } from '../components/CampaignTable.js';
 import { CreateCampaignDialog } from '../components/CreateCampaignDialog.js';
+import { useToast } from '../components/toast-context.js';
 import { navigate } from '../router/hash-router.js';
 
 export function CampaignsPage() {
+  const { toast } = useToast();
   const [campaigns, setCampaigns] = useState<CampaignSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -37,7 +39,7 @@ export function CampaignsPage() {
       await api.fetchAll();
       setReloadKey((key) => key + 1);
     } catch (caught) {
-      setError(describeError(caught));
+      toast('error', describeError(caught));
     } finally {
       setBusy(false);
     }

@@ -160,6 +160,72 @@ h1 {
   border-left-color: var(--accent);
 }
 
+.toast-container {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: min(26rem, calc(100vw - 2rem));
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.7rem 1rem;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--bg) 92%, var(--text) 4%);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.16);
+}
+
+.toast__icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.toast__message {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.toast--success {
+  border-left-color: var(--ok);
+}
+
+.toast--success .toast__icon {
+  color: var(--ok);
+}
+
+.toast--error {
+  border-left-color: var(--error);
+}
+
+.toast--error .toast__icon {
+  color: var(--error);
+}
+
+.toast--warn {
+  border-left-color: var(--warn);
+}
+
+.toast--warn .toast__icon {
+  color: var(--warn);
+}
+
+.toast--info {
+  border-left-color: var(--accent);
+}
+
+.toast--info .toast__icon {
+  color: var(--accent);
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;

@@ -12,6 +12,7 @@ import type {
 import { Banner } from '../components/Banner.js';
 import { CampaignEditor } from '../components/CampaignEditor.js';
 import { CampaignView } from '../components/CampaignView.js';
+import { useToast } from '../components/toast-context.js';
 import { diffCampaignTree } from '../diff/tree-diff.js';
 import { formatAgo } from '../format.js';
 import { navigate } from '../router/hash-router.js';
@@ -24,7 +25,7 @@ export function CampaignPage({ id }: { id: number }) {
   const [remote, setRemote] = useState<RemoteCampaign | null>(null);
   const [catalog, setCatalog] = useState<OfferCatalogItem[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const { toast } = useToast();
   const [busy, setBusy] = useState<Busy>(null);
   const [mode, setMode] = useState<Mode>('local');
   const [reloadKey, setReloadKey] = useState(0);
@@ -74,26 +75,23 @@ export function CampaignPage({ id }: { id: number }) {
 
   const runDraft = (work: () => Promise<CampaignDetail>) => {
     setBusy('draft');
-    setNotice(null);
     work()
       .then((updated) => {
         setDetail(updated);
         setEditorKey((key) => key + 1);
-        setError(null);
       })
-      .catch((caught: unknown) => setError(describeError(caught)))
+      .catch((caught: unknown) => toast('error', describeError(caught)))
       .finally(() => setBusy(null));
   };
 
   const fetchNow = async () => {
     setBusy('fetch');
-    setNotice(null);
     try {
       const report = await api.fetchOne(id);
       if (report.results.some((result) => result.status === 'pending')) setMode('compare');
       setReloadKey((key) => key + 1);
     } catch (caught) {
-      setError(describeError(caught));
+      toast('error', describeError(caught));
     } finally {
       setBusy(null);
     }
@@ -101,13 +99,12 @@ export function CampaignPage({ id }: { id: number }) {
 
   const pullNow = async () => {
     setBusy('pull');
-    setNotice(null);
     try {
       await api.pull(id);
       setMode('local');
       setReloadKey((key) => key + 1);
     } catch (caught) {
-      setError(describeError(caught));
+      toast('error', describeError(caught));
     } finally {
       setBusy(null);
     }
@@ -115,13 +112,12 @@ export function CampaignPage({ id }: { id: number }) {
 
   const pushNow = async () => {
     setBusy('push');
-    setNotice(null);
     try {
       const result = await api.push(id);
-      setNotice(`Отправлено в КТ: ${result.changes} правок`);
+      toast('success', `Отправлено в КТ: ${result.changes} правок`);
       setReloadKey((key) => key + 1);
     } catch (caught) {
-      setError(describeError(caught));
+      toast('error', describeError(caught));
     } finally {
       setBusy(null);
     }
@@ -131,7 +127,7 @@ export function CampaignPage({ id }: { id: number }) {
     runDraft(async () => {
       const updated = await api.discardDraft(id);
       setMode('local');
-      setNotice('Правки сброшены');
+      toast('success', 'Правки сброшены');
       return updated;
     });
   };
@@ -224,7 +220,6 @@ export function CampaignPage({ id }: { id: number }) {
       </p>
 
       {error && <Banner>{error}</Banner>}
-      {notice && <Banner tone="info">{notice}</Banner>}
       {changesCount > 0 && (
         <Banner tone="info">
           Несохранённых правок: {changesCount}. Они хранятся на сервере и уйдут в КТ по кнопке
