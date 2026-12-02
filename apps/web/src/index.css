@@ -376,6 +376,11 @@ mark.changed {
   border-color: var(--warn);
 }
 
+.input--locked:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .btn--tiny {
   padding: 0.15rem 0.5rem;
   font-size: 0.78rem;

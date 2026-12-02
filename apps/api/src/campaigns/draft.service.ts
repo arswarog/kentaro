@@ -122,6 +122,22 @@ export class DraftService {
       }
       if (existing.share === share) return;
 
+      const fixedKeys = await this.store.loadFixedKeys(campaignId, manager);
+      const movableIds = stream.offers
+        .filter(
+          (offer) =>
+            offer.share > 0 &&
+            !removedKeys.has(`${streamId}:${offer.offerId}`) &&
+            !fixedKeys.has(`${streamId}:${offer.offerId}`),
+        )
+        .map((offer) => offer.offerId);
+      if (movableIds.length === 1 && movableIds[0] === offerId) {
+        throw invalidField(
+          'share',
+          'this is the only unfixed offer: its share is forced by the fixed ones',
+        );
+      }
+
       await this.store.upsertChange(
         manager,
         campaignId,

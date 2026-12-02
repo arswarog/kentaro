@@ -202,6 +202,11 @@ function StreamEditor({
   const available = catalog.filter(
     (offer) => !stream.offers.some((attached) => attached.offerId === offer.id),
   );
+  // With a single unfixed offer nothing is left to distribute: its share is forced by the fixed ones.
+  const unfixed = stream.offers.filter(
+    (offer) => !offer.removed && offer.share > 0 && !offer.fixed,
+  );
+  const forcedOfferId = unfixed.length === 1 ? unfixed[0].offerId : null;
 
   return (
     <article className="stream">
@@ -283,8 +288,13 @@ function StreamEditor({
                       min={1}
                       max={100}
                       defaultValue={offer.share}
-                      disabled={disabled}
-                      className="input--narrow"
+                      disabled={disabled || offer.offerId === forcedOfferId}
+                      className={`input--narrow${offer.offerId === forcedOfferId ? ' input--locked' : ''}`}
+                      title={
+                        offer.offerId === forcedOfferId
+                          ? 'Единственный незафиксированный оффер: его доля определяется фиксами'
+                          : undefined
+                      }
                       onBlur={(event) => {
                         const raw = event.target.value.trim();
                         const share = Number(raw);

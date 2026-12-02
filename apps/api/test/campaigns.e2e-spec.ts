@@ -558,6 +558,38 @@ describe('Campaigns (e2e)', () => {
     expect(zero.body.code).toBe('invalid_field');
   });
 
+  it('rejects a share edit on the only unfixed offer', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002/fixed')
+      .send({ fixed: true })
+      .expect(200);
+
+    const locked = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18004')
+      .send({ share: 40 })
+      .expect(422);
+    expect(locked.body).toMatchObject({ code: 'invalid_field' });
+    expect(locked.body.message).toContain('only unfixed offer');
+
+    const edited = await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 40 })
+      .expect(200);
+    expect(
+      edited.body.streams[0].offers.map(
+        (offer: { offerId: number; share: number; fixed: boolean }) => [
+          offer.offerId,
+          offer.share,
+          offer.fixed,
+        ],
+      ),
+    ).toEqual([
+      [18002, 40, true],
+      [18004, 60, false],
+    ]);
+  });
+
   it('redistributes movable offers when offers are added around a fixed one', async () => {
     ensureOffers(18003, 18005);
     await request(app.getHttpServer()).post('/api/fetch').expect(201);
