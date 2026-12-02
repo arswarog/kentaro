@@ -311,6 +311,35 @@ export class DraftService {
     return this.query.detail(campaignId);
   }
 
+  /**
+   * A pull replaces the base tree, so pending share/removal edits can leave a stream
+   * without a 100% split. Recompute movable shares against the new base; fixed offers
+   * keep their merged share, removed offers stay out of the split.
+   */
+  async rebalanceAfterPull(
+    campaignId: number,
+    manager: EntityManager,
+    now: string,
+  ): Promise<void> {
+    const changes = await this.store.listChanges(campaignId, manager);
+    const streamIds = new Set<number>();
+    for (const change of changes) {
+      if (change.entityType !== 'stream_offer') continue;
+      const affectsSplit =
+        change.field === 'share' ||
+        (change.field === OFFER_REMOVED_FIELD && change.value === true);
+      if (!affectsSplit) continue;
+      streamIds.add(Number(change.entityKey.split(':')[0]));
+    }
+    if (streamIds.size === 0) return;
+
+    const base = await this.loadTree(campaignId, manager);
+    const known = new Set(base.streams.map((stream) => stream.id));
+    for (const streamId of [...streamIds].sort((a, b) => a - b)) {
+      if (known.has(streamId)) await this.rebalance(manager, campaignId, base, streamId, now);
+    }
+  }
+
   /** Marks the offer removed without touching its share and redistributes what is left. */
   private async markRemovedWithin(
     manager: EntityManager,

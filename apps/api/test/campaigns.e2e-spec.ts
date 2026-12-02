@@ -371,6 +371,42 @@ describe('Campaigns (e2e)', () => {
     await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(404);
   });
 
+  it('rebalances pending shares after pull when Keitaro changes the offer set', async () => {
+    await request(app.getHttpServer()).post('/api/fetch').expect(201);
+    ensureOffers(18005);
+
+    await request(app.getHttpServer())
+      .put('/api/campaigns/936/streams/1707/offers/18002')
+      .send({ share: 70 })
+      .expect(200);
+
+    fake.streams = [
+      {
+        ...fake.streams[0],
+        offers: [
+          { id: 2661, stream_id: 1707, offer_id: 18002, state: 'active', share: 50 },
+          { id: 2665, stream_id: 1707, offer_id: 18004, state: 'active', share: 30 },
+          { id: 2666, stream_id: 1707, offer_id: 18005, state: 'active', share: 20 },
+        ],
+      },
+    ];
+    await request(app.getHttpServer()).post('/api/campaigns/936/fetch').expect(201);
+    await request(app.getHttpServer()).post('/api/campaigns/936/pull').expect(201);
+
+    const detail = await request(app.getHttpServer()).get('/api/campaigns/936').expect(200);
+    const offers = detail.body.streams[0].offers as {
+      offerId: number;
+      share: number;
+      fixed: boolean;
+    }[];
+    expect(offers.map((offer) => [offer.offerId, offer.share, offer.fixed])).toEqual([
+      [18002, 70, true],
+      [18004, 15, false],
+      [18005, 15, false],
+    ]);
+    expect(offers.reduce((sum, offer) => sum + offer.share, 0)).toBe(100);
+  });
+
   it('soft-deletes offers removed in Keitaro and revives them on return', async () => {
     await request(app.getHttpServer()).post('/api/fetch').expect(201);
 
@@ -457,7 +493,7 @@ describe('Campaigns (e2e)', () => {
       {
         id: 1707,
         body: {
-          offers: [{ offer_id: 18004, share: 30, state: 'active' }],
+          offers: [{ offer_id: 18004, share: 100, state: 'active' }],
         },
       },
     ]);
