@@ -11,6 +11,12 @@ export interface AppConfig {
 }
 
 const DEFAULT_KEITARO_BASE_URL = 'https://keitaro-for-tests.etolegko.com/admin_api/v1';
+const DEFAULT_DB_PATH = './data/kentaro.sqlite';
+
+/** `DB_PATH` is resolved against the process working directory (apps/api in dev). */
+export function resolveDbPath(raw: string | undefined = process.env.DB_PATH): string {
+  return resolve(raw?.trim() || DEFAULT_DB_PATH);
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const keitaroApiKey = env.KEITARO_API_KEY?.trim();
@@ -21,7 +27,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     port: readInt(env.PORT, 3000, 'PORT'),
     corsOrigin: env.CORS_ORIGIN?.trim() || 'http://localhost:4200',
-    dbPath: resolve(env.DB_PATH?.trim() || './data/kentaro.sqlite'),
+    dbPath: resolveDbPath(env.DB_PATH),
     keitaroBaseUrl: (env.KEITARO_BASE_URL?.trim() || DEFAULT_KEITARO_BASE_URL).replace(/\/+$/, ''),
     keitaroApiKey,
   };

@@ -22,7 +22,7 @@ export const DB_ENTITIES = [
   CampaignChangeEntity,
 ];
 
-export function createTypeOrmOptions(config: AppConfig): DataSourceOptions {
+export function createTypeOrmOptions(config: Pick<AppConfig, 'dbPath'>): DataSourceOptions {
   mkdirSync(dirname(config.dbPath), { recursive: true });
 
   return {

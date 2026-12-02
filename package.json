@@ -14,6 +14,7 @@
     "dev": "yarn start",
     "dev:api": "yarn workspace @kentaro/api dev",
     "dev:web": "yarn workspace @kentaro/web dev",
+    "db-migrate": "yarn workspace @kentaro/api db:migrate",
     "build": "yarn workspaces foreach --all --exclude kentaro --topological run build",
     "test": "yarn workspaces foreach --all --exclude kentaro --topological run test",
     "lint": "yarn workspaces foreach --all --exclude kentaro run lint",
